@@ -602,33 +602,19 @@ impl PlayerApp {
         ui.add_space(8.0);
     }
 
-    /// The switch. Enabled only where generated audio exists.
+    /// The switch, and nothing else. Whether the model is loading or how much has been
+    /// generated is status, and status lives in [`Self::draw_render_status`]: a caption that
+    /// changes with the renderer is text, and text on a button is not a control. It once
+    /// read "Loading the model… 24 s" because a poll during a forward pass could not take
+    /// the worker lock, so the button stood still all track while the song played.
+    ///
+    /// Enabled only where generated audio exists at the playhead, so the switch cannot
+    /// claim a side the file does not have (ADR-012).
     fn draw_toggle(&mut self, ui: &mut egui::Ui, prepared_frames: usize) {
-        let rate = self.engine.device_rate;
         let controls = Arc::clone(&self.engine.controls);
         let generated_here =
             prepared_frames >= controls.position_frames() + self.promote_margin.min(48_000);
-        let live = controls.is_enhanced();
-        // "0.0 s ready" while the weights load is indistinguishable from a wedged renderer,
-        // so the loading state says what is actually happening instead.
-        let loading = self.frontier.is_some() && !self.session.worker().is_loaded();
-        let label = if !controls.has_enhanced() {
-            "Full-band source".to_string()
-        } else if loading {
-            format!(
-                "Loading the model… {:.0} s",
-                self.opened_at.elapsed().as_secs_f64()
-            )
-        } else if !generated_here {
-            format!(
-                "Generating… {:.0} s ready",
-                prepared_frames as f64 / f64::from(rate)
-            )
-        } else if live {
-            "Hearing: generated top band".to_string()
-        } else {
-            "Hearing: original".to_string()
-        };
+        let label = toggle_label(controls.has_enhanced(), controls.is_enhanced());
 
         let button = egui::Button::new(egui::RichText::new(label).size(21.0))
             .min_size(egui::vec2(400.0, 68.0));
@@ -961,50 +947,70 @@ impl PlayerApp {
         }
     }
 
-    /// The two things the frontier cannot say on its own: that the render stopped, and
-    /// that it is not going to catch up. Both otherwise look the same from here — an
-    /// empty generated curve and a switch that never lights.
-    fn draw_render_status(&self, ui: &mut egui::Ui, prepared_frames: usize) {
+    /// What the renderer is doing, in its own box, separate from the switch.
+    ///
+    /// The button says which side is playing; this says whether the other side exists yet.
+    /// They were the same label before, which is how "Loading the model" ended up printed
+    /// on a disabled button for a whole track. Four readings from the same numbers the
+    /// button uses: loading, filling, ready at the playhead, rendered in full.
+    fn draw_render_status(&mut self, ui: &mut egui::Ui, prepared_frames: usize) {
         ui.add_space(8.0);
         let Some(status) = &self.status else {
+            // No frontier to talk about: a full-band file or a cache hit already has it all.
             return;
         };
-        if let Some(failure) = status.failure() {
-            ui.colored_label(
-                egui::Color32::from_rgb(220, 90, 90),
-                format!("rendering failed: {failure}"),
-            );
+        ui.group(|ui| {
+            if let Some(failure) = status.failure() {
+                ui.colored_label(
+                    egui::Color32::from_rgb(220, 90, 90),
+                    format!("rendering failed: {failure}"),
+                );
+                ui.label(
+                    egui::RichText::new(
+                        "the original plays on; the A/B switch needs generated audio, so it \
+                         stays locked",
+                    )
+                    .weak()
+                    .size(11.0),
+                );
+                return;
+            }
+            let loading = !self.session.worker().is_loaded();
+            let rate = self.engine.device_rate;
+            let generated_here = prepared_frames
+                >= self.engine.controls.position_frames() + self.promote_margin.min(48_000);
             ui.label(
-                egui::RichText::new(
-                    "the original plays on; the A/B switch needs generated audio, so it \
-                     stays locked",
-                )
-                .weak()
-                .size(11.0),
-            );
-            return;
-        }
-        if status.is_done() {
-            return;
-        }
-        let rate = self.engine.device_rate as usize;
-        let position = self.engine.controls.position_frames();
-        // A second of slack: the frontier runs a window ahead by design, and a hair
-        // behind is not the news this line exists to deliver.
-        let behind = position
-            .saturating_sub(prepared_frames)
-            .saturating_sub(rate);
-        if behind > 0 {
-            ui.label(
-                egui::RichText::new(format!(
-                    "the renderer is {:.0} s behind the playhead · the A/B switch unlocks \
-                     once it catches up · this machine renders slower than realtime",
-                    behind as f64 / rate as f64
+                egui::RichText::new(readiness_line(
+                    prepared_frames,
+                    rate,
+                    self.info.audio_secs,
+                    loading,
+                    generated_here,
+                    status.is_done(),
+                    self.opened_at.elapsed().as_secs_f64(),
                 ))
-                .weak()
                 .size(11.0),
             );
-        }
+
+            let rate = rate as usize;
+            let position = self.engine.controls.position_frames();
+            // A second of slack: the frontier runs a window ahead by design, and a hair
+            // behind is not the news this line exists to deliver.
+            let behind = position
+                .saturating_sub(prepared_frames)
+                .saturating_sub(rate);
+            if behind > 0 {
+                ui.label(
+                    egui::RichText::new(format!(
+                        "the renderer is {:.0} s behind the playhead · the A/B switch unlocks \
+                         once it catches up · this machine renders slower than realtime",
+                        behind as f64 / rate as f64
+                    ))
+                    .weak()
+                    .size(11.0),
+                );
+            }
+        });
     }
 }
 
@@ -1024,9 +1030,12 @@ impl PlayerApp {
             return;
         }
         let ready = self.ready_frames();
-        // A frontier is only present when this track has to render, and the model loads
-        // lazily on that path, so "no device yet" and "still loading" are the same state.
-        let model_loading = self.frontier.is_some() && !self.session.worker().is_loaded();
+        let render_stopped = self.status.as_ref().is_some_and(|status| status.is_done());
+        let model_loading = model_is_loading(
+            self.frontier.is_some(),
+            self.session.worker().is_loaded(),
+            render_stopped,
+        );
         if should_start(
             ready,
             self.prebuffer_frames,
@@ -1059,6 +1068,60 @@ fn should_start(
         // Only a renderer that is loaded and still behind is "slow". Loading is not slow;
         // it is not ready, and waiting out a 24 s weight load is what was promised.
         || (elapsed_secs > START_BUDGET_SECS && !model_loading)
+}
+
+/// Whether the model is still coming up for this track.
+///
+/// A frontier is only present when this track has to render, and the model loads lazily on
+/// that path, so "no device yet" and "still loading" are the same state. A render that has
+/// already stopped (a failure ends it too) will never load the model, so it is not a load in
+/// progress: treating it as one would make the window wait forever instead of starting on the
+/// original and saying why.
+fn model_is_loading(has_frontier: bool, loaded: bool, render_stopped: bool) -> bool {
+    has_frontier && !loaded && !render_stopped
+}
+
+/// The switch's own caption: which side is playing, and nothing about progress.
+///
+/// Split out so the button has no path to a status message. `has_enhanced` is false for a
+/// full-band source, where there is no second side to name.
+fn toggle_label(has_enhanced: bool, live: bool) -> &'static str {
+    match (has_enhanced, live) {
+        (false, _) => "Full-band source",
+        (true, true) => "Hearing: generated top band",
+        (true, false) => "Hearing: original",
+    }
+}
+
+/// What the render panel says: loading, still filling, ready at the playhead, or all done.
+///
+/// The reading the button used to give, moved out of it. Split out from
+/// [`PlayerApp::draw_render_status`] so the wording is testable without a device, a window
+/// or a model.
+///
+/// "Ready at the playhead" is not "ready". At 4% the switch is usable and the last three
+/// minutes are not rendered, so this names how much exists instead of the track's length —
+/// the mistake the first cut of this panel made, caught on screen against a 4% progress bar.
+fn readiness_line(
+    prepared_frames: usize,
+    rate: u32,
+    audio_secs: f64,
+    loading: bool,
+    generated_here: bool,
+    done: bool,
+    elapsed_secs: f64,
+) -> String {
+    let prepared_secs = prepared_frames as f64 / f64::from(rate.max(1));
+    if loading {
+        return format!("loading the model… {elapsed_secs:.0} s");
+    }
+    if done {
+        return format!("generated audio ready · {audio_secs:.0} s");
+    }
+    if generated_here {
+        return format!("generated to the playhead · {prepared_secs:.0} s of {audio_secs:.0} s");
+    }
+    format!("generating · {prepared_secs:.0} s of {audio_secs:.0} s ready")
 }
 
 impl PlayerApp {
@@ -2244,6 +2307,68 @@ mod tests {
         assert!(!is_cpu_device("mps"));
         assert!(!is_cpu_device("none"));
         assert!(!is_cpu_device("rendering"));
+    }
+
+    #[test]
+    fn given_a_loaded_worker_filling_the_frontier_when_the_toggle_is_labelled_then_it_names_the_side(
+    ) {
+        // The report: a button that read "Loading the model… 24 s" over a track that was
+        // already playing. Whatever the renderer is doing, the button names a side.
+        assert_eq!(toggle_label(true, false), "Hearing: original");
+        assert_eq!(toggle_label(true, true), "Hearing: generated top band");
+        assert_eq!(toggle_label(false, false), "Full-band source");
+        for live in [true, false] {
+            let label = toggle_label(true, live);
+            assert!(
+                !label.contains("Loading") && !label.contains("Generating"),
+                "the switch must not carry render status: {label}"
+            );
+        }
+    }
+
+    #[test]
+    fn given_the_four_render_states_when_readiness_is_worded_then_each_says_what_it_is() {
+        // Loading is not "0 s ready": that reads as a wedged renderer. It is a load, with
+        // its own clock.
+        let loading = readiness_line(0, 48_000, 210.0, true, false, false, 24.0);
+        assert_eq!(loading, "loading the model… 24 s");
+
+        // Filling, before the playhead is covered: the numbers the button used to show.
+        let filling = readiness_line(12 * 48_000, 48_000, 210.0, false, false, false, 5.0);
+        assert_eq!(filling, "generating · 12 s of 210 s ready");
+
+        // The switch is usable but the track is not rendered. This used to say "generated
+        // audio ready · 210 s" beside a progress bar reading 4%, which is a lie about the
+        // other 200 s.
+        let here = readiness_line(12 * 48_000, 48_000, 268.0, false, true, false, 5.0);
+        assert_eq!(here, "generated to the playhead · 12 s of 268 s");
+        assert!(
+            !here.contains("ready"),
+            "the switch being usable does not mean the track is rendered: {here}"
+        );
+
+        // The whole track, which is the only case "ready" is allowed to mean.
+        let done = readiness_line(268 * 48_000, 48_000, 268.0, false, true, true, 5.0);
+        assert_eq!(done, "generated audio ready · 268 s");
+    }
+
+    #[test]
+    fn given_a_finished_render_when_deciding_to_start_then_it_is_not_treated_as_still_loading() {
+        // A render that has already stopped (a failure ends it too) will never load the
+        // model, so it must not read as "still loading"; the budget then starts on the
+        // original instead of the window waiting out a load that is never coming.
+        assert!(!model_is_loading(true, false, true));
+        assert!(should_start(
+            0,
+            96_000,
+            true,
+            model_is_loading(true, false, true),
+            31.0
+        ));
+        // Still a load while it is genuinely loading.
+        assert!(model_is_loading(true, false, false));
+        // Nothing to generate: never a load.
+        assert!(!model_is_loading(false, false, false));
     }
 
     #[test]

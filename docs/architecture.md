@@ -554,6 +554,18 @@ whole of a forward pass — so a poll that missed once kept saying `model render
 the GPU was busy. The device is now recorded when the worker loads and served without the
 lock, so the panel and the `--smoke` report both name the accelerator.
 
+`WorkerSession::is_loaded()` had it too, one level down. It took the same `try_lock`, so a
+poll during a render answered "not loaded" about a worker mid-window, and the window put
+"Loading the model… 24 s" on the A/B button for the rest of a track that was already
+playing (ADR-017). Liveness is now an `AtomicBool` set where the child starts and stops and
+read without the lock. `model_is_loading` in `ui.rs` also clears it once the render has
+stopped, so a failed load cannot hold playback forever waiting for weights that never come.
+
+The switch and the status are separate. `draw_toggle` shows only which side is playing
+(`toggle_label`); whether the model is loading or how much has been generated is
+`draw_render_status`, a boxed panel under it (`readiness_line`). A caption that changes on
+its own is not a control, and this one was both.
+
 ## Failure policy
 
 One state machine, four terminal states. Every failure maps to one of them, and none

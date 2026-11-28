@@ -10,7 +10,7 @@ on:
       version:
         description: Version to build (must equal the workspace version in Cargo.toml)
         required: true
-        default: "1.1.5"
+        default: "1.1.6"
 
 permissions:
   contents: write
@@ -233,26 +233,37 @@ jobs:
           files: dist/*
           fail_on_unmatched_files: true
           body: |
-            flacify ${{ needs.version.outputs.value }}: playback waits for the model instead of starting without it.
+            flacify ${{ needs.version.outputs.value }}: the A/B button is a switch again, not a status line.
 
-            **"Generating stuck at 0, no GPU, no blue waveform, yet playback started."** There was no
-            race: a cold model load measured 25.9–30.1 s on the reference box (16–24 s of weights,
-            2.5 s of warmup, then the first window), and the window's patience budget was a flat 30 s
-            from the moment the file opened. Runs that crossed it started playback on the original
-            while the weights were still loading, which is why the toggle read "Generating… 0 s" and
-            the status said `rendering` — both were describing a load, not a stall.
+            **"The button is stuck loading model for a long time even after the song started."** It
+            was, and for two reasons. `WorkerSession::is_loaded()` asked the worker with `try_lock`, and
+            a forward pass holds that lock for its whole duration — so a poll taken mid-render answered
+            "not loaded" about a worker that was working. That is the same bug `device()` had in 1.1.5,
+            one level down. On top of it, the button tested that load state *before* the side it plays,
+            and printed "Loading the model… 24 s" on a disabled button. The control read a load it
+            could not leave.
 
-            Loading is not slowness. The window now waits however long a model load takes, and the
-            30 s budget applies only to a renderer that has *loaded* and is still behind — the CPU
-            case it was written for. The toggle says "Loading the model… 24 s" while that is what is
-            happening, instead of "Generating… 0 s".
+            The switch and the status are now separate. The button names the side it will put in your
+            ears — "Hearing: original", "Hearing: generated top band" — and is enabled the moment
+            generated audio exists at the playhead. Whether the model is loading, and how far the
+            renderer has got, is a boxed panel under it: "loading the model… 7 s", then "generating ·
+            12 s of 268 s ready", then "generated to the playhead · 259 s of 268 s".
 
-            After the change, same box, same track, cold: first audio at 25.96 s with the prebuffer
-            reached, `model cuda`, toggle offered at 26.1 s — on the generated band, as intended.
+            That last wording is deliberate. "Ready at the playhead" is not "ready": the first cut of
+            the panel said "generated audio ready · 268 s" beside a progress bar reading 4%, which
+            claims three minutes of audio that did not exist. It now says how much exists until the
+            render finishes.
 
-            Also fixed: the status line reported `model rendering` for the whole track, because it
-            was a snapshot taken before the worker loaded. The window re-reads it; the `--smoke`
-            report now asks the session directly.
+            Verified on the reference Windows/CUDA box, release binary, on an uncached 268 s track:
+            while loading the button read "Hearing: original" and the panel "loading the model… 7 s"
+            at playhead 00:00; once playing the button read "Hearing: generated top band" and the panel
+            "generated to the playhead · 259 s of 268 s"; clicking it flipped the button to "Hearing:
+            original" while the panel kept its own state.
+
+            Liveness is now an `AtomicBool` set where the child starts and stops, so a forward pass
+            cannot make a running worker look unloaded. A render that has stopped is no longer
+            mistaken for a load in progress, so a failed load starts on the original instead of
+            waiting forever.
 
             - **Windows:** `flacify-setup.exe` (per-user install, Start Menu shortcut) or the raw `flacify.exe`.
             - **macOS:** `flacify.dmg` with `Flacify.app`. Nothing is signed yet; right-click, then Open,
@@ -260,8 +271,9 @@ jobs:
             - **Linux:** `flacify_${{ needs.version.outputs.value }}_amd64.deb` for Debian and Ubuntu, or
               `flacify-bin-${{ needs.version.outputs.value }}-1-x86_64.pkg.tar.zst` for Arch (`pacman -U`).
 
-            Everything from 1.1.4 is unchanged: the source cache rebuilds itself, and `flac::BLOCK`
-            is 2304 with every segment decoded back before it is accepted.
+            Everything from 1.1.5 is unchanged: playback still waits out a model load rather than
+            starting without it, the source cache rebuilds itself, and `flac::BLOCK` is 2304 with every
+            segment decoded back before it is accepted.
 
             The weights are the FlashSR author's and carry no stated licence. The app downloads them
             at first run, bundles and redistributes nothing, and this project's MIT licence covers its

@@ -1009,6 +1009,31 @@ takes; the budget applies only once it has loaded. After the change, on the same
 the same track, cold: `first 25.96 s to first audio` with no "gave up" marker, `model
 cuda`, and the toggle offered at 26.1 s — inside the budget, on the generated band.
 
+## The switch and the status panel, on screen (2026-11-28)
+
+Reported after 1.1.5: "the button is stuck loading model for a long time even after the
+song started, the toggle should be separate from the message status". This is a UI run, so
+the evidence is what the window showed, captured frame by frame, not a test. Same Windows
+box as above, RTX 4060 Ti, `cuda`, release binary, on an uncached track
+(`3wxyN3z9PL4.m4a`, 268 s, the one download with no complete cache entry).
+
+| moment | button | panel | playhead |
+|---|---|---|---|
+| 7 s after open, weights loading | "Hearing: original" (disabled) | "loading the model… 7 s" | 00:00 |
+| 15 s of playback, frontier ahead | "Hearing: generated top band" | "generated to the playhead · 259 s of 268 s" | 00:15 |
+| button clicked | "Hearing: original" | "generated audio ready · 268 s" | 00:32 |
+
+The button never showed a load or progress message, and the panel never disabled it. The
+second row is the wording fix the first cut needed: it originally read "generated audio
+ready · 268 s" beside a progress bar at 4%, which claims 268 s of generated audio when 12 s
+existed. "Ready at the playhead" is now worded as exactly that until the render finishes.
+
+The headless `--smoke` on the same track, cold, still reports the load as a budget overrun
+(`first 30.09 s to first audio — gave up: the frontier never reached 96000 frames in 30 s`,
+`model cuda`), because the smoke run reports the deadline rather than the window's
+wait-for-the-load policy; the window itself waited and started on the generated band at
+about 26 s, as the table's second row shows.
+
 
 
 Not verified: whether any block size above 2304 is safe for other content. The check in

@@ -445,6 +445,54 @@ toolchain the app never checked for.
 
 ---
 
+## ADR-017 — The A/B control is a switch, not a status line
+
+**Status:** accepted, 2026-11-28. Narrows the UI note in [`architecture.md`](architecture.md)
+that the switch "reports which side is live and whether generated audio exists"; the
+position-aware enable rule of ADR-012 stands unchanged.
+
+**Context:** reported after 1.1.5, whose fix was to wait out a model load: "the button is
+stuck loading model for a long time even after the song started". Two faults combined.
+
+`WorkerSession::is_loaded()` read the worker with `try_lock`. A forward pass holds that lock
+for its whole duration, so a poll taken mid-window answered "not loaded" — the same shape of
+bug `device()` was fixed for in 1.1.5, one level down. And `draw_toggle` tested that load
+state *before* the side it plays, so the one control printed "Loading the model… 24 s" while
+the model was loaded and the track was audible, and could not be clicked while it did.
+
+**Decision:**
+
+- **The button is a switch and nothing else.** `toggle_label(has_enhanced, live)` names which
+  side is playing — "Hearing: original", "Hearing: generated top band", "Full-band source" —
+  and has no path to a progress number. It stays enabled only where generated audio exists at
+  the playhead, which is ADR-012's rule.
+- **Readiness is its own panel.** `draw_render_status` draws a boxed group with
+  `readiness_line`: "loading the model… 24 s", then "generating · 12 s of 210 s ready", then
+  "generated to the playhead · 259 s of 268 s", and "generated audio ready · 268 s" only
+  when the render finished. It disappears when there is no frontier to describe (a full-band
+  file or a cache hit). The third reading is not a nicety: the first cut said "generated
+  audio ready · 268 s" while the progress bar read 4%, which is a claim about three minutes
+  of audio that did not exist yet. Seen on screen, fixed before it shipped.
+- **Liveness is an atomic flag.** `is_loaded()` reads a `loaded: AtomicBool` set when the
+  child starts and cleared when it is dropped or restarted, so a forward pass cannot make a
+  running worker look unloaded. `model_is_loading` additionally treats a stopped render as
+  not loading, so a failed load starts on the original rather than waiting forever.
+
+**Consequences:**
+
+- UI controls carry their own state; message text cannot disable or relabel one. This is the
+  general rule the report asks for, not just this button.
+- A load is described where descriptions live, and the switch never reads like a wedged
+  renderer.
+- The panel answers a question the button could not without lying: it says how far the
+  generated side has got, which is what someone waiting actually wants to know.
+- Verified on the reference Windows/CUDA box (2026-11-28): with the release binary on a track
+  that has to render, the panel shows a load, the button shows a side, and the button is
+  enabled as soon as the frontier reaches the playhead. The synthetic suite cannot see the
+  timing; the run is recorded in [`measurements.md`](measurements.md).
+
+---
+
 ## Open questions
 
 1. **Runtime endgame.** Backlog E1-4 to E1-8: split the graph so the CoreML EP can take

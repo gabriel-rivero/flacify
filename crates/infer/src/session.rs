@@ -12,6 +12,7 @@
 //! one worker death costs a load rather than the track. A worker that stops answering is
 //! killed by the exchange watchdog and handled by the same retry.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use flacify_core::{Error, Result};
@@ -29,6 +30,12 @@ pub struct WorkerSession {
     /// during a render — when the worker lock is held for the whole forward pass — still
     /// answers instead of reporting "not known".
     device: std::sync::OnceLock<String>,
+    /// Whether a child is running. Recorded where the child is started and stopped rather
+    /// than read from the lock, for the same reason as `device`: a forward pass holds that
+    /// lock for its whole duration, so a poll that takes it says "not loaded" about a
+    /// worker that is working, and the window labelled the A/B switch "Loading the model"
+    /// for the rest of the track.
+    loaded: AtomicBool,
 }
 
 impl WorkerSession {
@@ -45,6 +52,7 @@ impl WorkerSession {
             extra_args,
             worker: Mutex::new(None),
             device: std::sync::OnceLock::new(),
+            loaded: AtomicBool::new(false),
         })
     }
 
@@ -81,11 +89,12 @@ impl WorkerSession {
 
     /// Whether the child is loaded right now. The lazy spawn is what makes this worth
     /// asking: the app must not claim a device it never started.
+    ///
+    /// Served from a flag, not the lock: taking the lock would answer "not loaded" for the
+    /// whole of every forward pass, which is how the window came to say "Loading the model"
+    /// over a track that was playing.
     pub fn is_loaded(&self) -> bool {
-        self.worker
-            .try_lock()
-            .map(|worker| worker.is_some())
-            .unwrap_or(false)
+        self.loaded.load(Ordering::Acquire)
     }
 
     fn ensure(&self) -> Result<Hello> {
@@ -101,6 +110,7 @@ impl WorkerSession {
         // window would find the lock held and report "not known" forever after.
         let _ = self.device.set(hello.device.clone());
         *worker = Some(started);
+        self.loaded.store(true, Ordering::Release);
         Ok(hello)
     }
 
@@ -111,6 +121,7 @@ impl WorkerSession {
             let mut worker = self.lock()?;
             *worker = None;
         }
+        self.loaded.store(false, Ordering::Release);
         self.ensure().map(|_| ())
     }
 
@@ -152,6 +163,7 @@ impl ResidentModel {
         if result.is_err() {
             // Dropping the worker kills the child.
             *worker = None;
+            self.session.loaded.store(false, Ordering::Release);
         }
         result
     }
@@ -238,6 +250,21 @@ mod tests {
         assert!(session.device.set("cuda".to_string()).is_ok());
         let _held = session.worker.lock().expect("holding the worker lock");
         assert_eq!(session.device().as_deref(), Some("cuda"));
+    }
+
+    #[test]
+    fn given_a_loaded_worker_when_the_lock_is_busy_then_it_still_reports_loaded() {
+        // The same shape of bug as `device`, one level down: `is_loaded` used `try_lock`,
+        // so a poll taken during a forward pass said "not loaded" about a worker in the
+        // middle of a window. The window read that as "Loading the model" and left it on
+        // the A/B button for the rest of a track that was already playing.
+        let session = WorkerSession::new(config());
+        session.loaded.store(true, Ordering::Release);
+        let _held = session.worker.lock().expect("holding the worker lock");
+        assert!(
+            session.is_loaded(),
+            "a running worker is loaded whether or not its lock is free"
+        );
     }
 
     #[test]

@@ -250,24 +250,57 @@ fn chunk_from(decoded: AudioBufferRef<'_>) -> Chunk {
 pub struct Tags {
     pub title: Option<String>,
     pub artist: Option<String>,
+    pub album: Option<String>,
+    /// The track's length from its properties, when the container reports one.
+    pub duration_secs: Option<f64>,
+    /// The embedded front-cover image, already extracted, so the library can draw it.
+    pub picture: Option<Picture>,
+}
+
+/// An embedded image and the MIME type that says how to decode it.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Picture {
+    pub bytes: Vec<u8>,
+    pub mime: String,
 }
 
 pub fn tags(path: &Path) -> Tags {
-    use lofty::file::TaggedFileExt;
+    use lofty::file::{AudioFile, TaggedFileExt};
     use lofty::tag::Accessor;
 
     let Ok(file) = lofty::read_from_path(path) else {
         return Tags::default();
     };
+    let duration_secs = Some(file.properties().duration().as_secs_f64());
     let tag = file.primary_tag().or_else(|| file.first_tag());
     let clean = |value: Option<std::borrow::Cow<'_, str>>| {
         value
             .map(|text| text.trim().to_string())
             .filter(|text| !text.is_empty())
     };
+    // The front cover is the one a player shows; fall back to the first picture when the
+    // file does not mark one, which is the common shape for a hand-tagged MP3.
+    let picture = tag.and_then(|tag| {
+        let pictures = tag.pictures();
+        pictures
+            .iter()
+            .find(|picture| picture.pic_type() == lofty::picture::PictureType::CoverFront)
+            .or_else(|| pictures.first())
+            .map(|picture| Picture {
+                bytes: picture.data().to_vec(),
+                // `MimeType` is an enum in lofty 0.22 and prints as its IANA string.
+                mime: picture
+                    .mime_type()
+                    .map(ToString::to_string)
+                    .unwrap_or_else(|| "image/jpeg".to_string()),
+            })
+    });
     Tags {
         title: tag.and_then(|tag| clean(tag.title())),
         artist: tag.and_then(|tag| clean(tag.artist())),
+        album: tag.and_then(|tag| clean(tag.album())),
+        duration_secs,
+        picture,
     }
 }
 

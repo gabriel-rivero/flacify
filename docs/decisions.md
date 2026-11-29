@@ -539,6 +539,78 @@ render and each fetch. One binary serves both the player and the CLI, so the fix
 
 ---
 
+## ADR-019 — The window is a player shell, not a diagnostic panel
+
+**Status:** accepted, 2026-11-29. Changes the UI layout from the single fixed column of
+ADR-017's era to a Library / YouTube shell with a transport bar.
+
+**Context:** the window was one 560×560 non-resizable column of stacked panels: a heading, the
+A/B switch, a queue strip, a URL box, the spectrum, the waveform, the render status and the
+metadata. It explained the product well and was not a player: no folder of files to choose
+from, no art, no volume, no shuffle or repeat, and the diagnosis dominated every frame.
+
+**Decision:**
+
+- **Three regions.** A top bar (the name and the Library / YouTube switch), a content area
+  (a grid of cards), and a bottom transport bar. The window is resizable, default 1180×780.
+- **The bar is the player.** Prev / play / next, a draggable seek line with elapsed and total,
+  volume with mute, shuffle and repeat, and the A/B switch. ADR-017 still holds: the switch is
+  its own control and its caption names the side, never the renderer's progress.
+- **The diagnosis moves to a drawer.** The spectrum, waveform, render status, metadata and
+  warnings are unchanged in wording and live behind `Details`, drawn above the bar. Nothing is
+  deleted; it stops dominating.
+- **Library and YouTube are two views of the same queue.** The Library is the audio files in
+  one folder, each with its own embedded cover; the YouTube view is the recently played
+  downloads, each with the thumbnail yt-dlp wrote. A card in either plays the same way.
+- **Two new data modules.** `scan.rs` reads a folder's tags, duration and cover with `lofty`;
+  `store.rs` keeps the folder, recent plays and view settings in one small JSON file beside the
+  cache. Neither is a database, and a corrupt store falls back to defaults rather than fail.
+
+**Consequences:**
+
+- The transport controls the product was missing (volume, shuffle, repeat, a folder view) are
+  present, which is what makes it a player rather than a window on one file.
+- The A/B switch is still reachable in every view, in its own accent.
+- Volume is one gain over the mix, applied after the A/B, so the switch stays sample-locked at
+  any level; it is verified by a test and a real listen.
+- The old `draw_transport` and its section list survive for their ordering test; the live
+  window draws the pieces it needs through `ui/details.rs`.
+
+---
+
+## ADR-020 — The library is a folder scan and a small store, not a database
+
+**Status:** accepted, 2026-11-29. Introduces `scan.rs` and `store.rs`.
+
+**Context:** a music player is expected to show the files it can play with their art. The repo
+has no library, and the roadmap parked "library management" as "later, no trigger". Building a
+scan-and-remember layer is the smallest thing that makes the player usable without committing
+to a music database.
+
+**Decision:**
+
+- **The library is the audio files in one folder**, flat and sorted, the same set
+  `batch::audio_files` walks, so a folder means the same to the view and to `flacify batch`.
+- **Reading is per file with `lofty`**: title, artist, album, duration and the front-cover
+  picture. A file that cannot be read is skipped with a note, never fatal.
+- **The scan runs on a thread and fills the grid as rows arrive**, so a large folder shows its
+  first cards immediately and never freezes the window.
+- **The store is one JSON file** (`library.json`) with the folder, the recent plays (capped at
+  50, de-duplicated by path or video id) and the view settings. A missing or corrupt file is
+  defaults, not an error; the bad file is moved aside for a report, not deleted.
+
+**Consequences:**
+
+- The remembered folder opens on the next launch; the first run falls back to the platform
+  music folder, and "Open folder…" is an in-window browser (no native dialog, which would cost
+  a GTK/portal dependency on Linux).
+- A replayed YouTube track is keyed by its URL and its video id, so a card's Radio button and
+  its thumbnail work after the app restarts and across a store reload.
+- Not a database: no watch-for-changes, no tags editing, no play counts. Those wait for a
+  trigger, the same way the roadmap treats them.
+
+---
+
 ## Open questions
 
 1. **Runtime endgame.** Backlog E1-4 to E1-8: split the graph so the CoreML EP can take

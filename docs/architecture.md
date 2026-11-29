@@ -346,7 +346,15 @@ what it is; this table is the map to those lines.
 | `youtube.rs` | a URL as a source: `yt-dlp` fetches the audio or lists a playlist, then the pipeline gets a file |
 | `playlist.rs` | the queue: folder, `.m3u`/`.m3u8`/`.pls` and yt-dlp listings as entries, one cursor |
 | `first_run.rs` | provisioning from inside the window |
-| `ui.rs` | the egui window: one toggle, one transport, progress, the truth about enhancement |
+| `ui.rs` | the egui window and its shell: top bar with Library/YouTube, the details routing, transport |
+| `ui/theme.rs` | the shell's colours, spacing and type scale, installed as egui's style |
+| `ui/transport.rs` | the bottom bar: prev/play/next, seek line, volume, shuffle, repeat, the A/B switch |
+| `ui/library.rs` | the Library view: album-art cards from the selected folder |
+| `ui/recents.rs` | the YouTube view: the URL box and recently played thumbnails |
+| `ui/art.rs` | embedded covers and thumbnails decoded to egui textures, cached and bounded |
+| `ui/details.rs` | the details drawer: spectrum, waveform, render status, metadata, warnings |
+| `scan.rs` | the library folder walk: title, artist, album, duration and cover per file |
+| `store.rs` | the remembered folder, recent plays and view settings in one small JSON file |
 | `spectrum.rs` | two spectra of the same moment, so the switch shows what it does |
 | `splice.rs` | swap the model's low band for the input's |
 | `loudness.rs` | BS.1770 loudness, so the two sides of the switch are the same level |

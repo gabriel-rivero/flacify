@@ -30,6 +30,7 @@ mod playlist;
 mod process;
 mod render;
 mod render_status;
+mod scan;
 mod segments;
 mod session;
 mod setup;
@@ -37,6 +38,7 @@ mod sink;
 mod source;
 mod spectrum;
 mod splice;
+mod store;
 mod ui;
 mod wav;
 mod youtube;
@@ -110,8 +112,8 @@ fn main() -> Result<()> {
     platform::attach_parent_console();
 
     let filter = tracing_subscriber::EnvFilter::from_default_env();
-    let to_stderr = platform::has_console()
-        || matches!(std::env::var("FLACIFY_LOG").as_deref(), Ok("stderr"));
+    let to_stderr =
+        platform::has_console() || matches!(std::env::var("FLACIFY_LOG").as_deref(), Ok("stderr"));
     match (to_stderr, gui_log_writer()) {
         (true, _) => tracing_subscriber::fmt()
             .with_env_filter(filter)

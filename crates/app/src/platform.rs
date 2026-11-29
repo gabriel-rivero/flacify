@@ -86,7 +86,10 @@ fn rebind_std_streams() {
 
     // Both handles point at the same device; two opens give two independent, valid handles
     // so redirecting one does not disturb the other.
-    for (name, handle) in [("CONOUT$", STD_OUTPUT_HANDLE), ("CONOUT$", STD_ERROR_HANDLE)] {
+    for (name, handle) in [
+        ("CONOUT$", STD_OUTPUT_HANDLE),
+        ("CONOUT$", STD_ERROR_HANDLE),
+    ] {
         let Ok(file) = OpenOptions::new().write(true).open(name) else {
             continue;
         };

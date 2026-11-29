@@ -65,12 +65,15 @@ pub struct Request {
     pub video_id: String,
 }
 
-/// What a fetch produced: the file to play, and the names to show beside it.
+/// What a fetch produced: the file to play, the names to show beside it, and the thumbnail
+/// the YouTube view draws.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Track {
     pub path: PathBuf,
     pub title: Option<String>,
     pub artist: Option<String>,
+    /// The cover yt-dlp wrote beside the audio, when `--write-thumbnail` produced one.
+    pub thumbnail: Option<PathBuf>,
 }
 
 impl Track {
@@ -299,6 +302,7 @@ pub fn resolve(input: &Path, downloads: &Path, cancel: Option<&Cancel>) -> Resul
             path: input.to_path_buf(),
             title: None,
             artist: None,
+            thumbnail: None,
         });
     };
     let track = fetch(&request, downloads, cancel)?;
@@ -368,6 +372,9 @@ fn fetch_args_with<'a>(
         "--no-warnings",
         "--no-continue",
         "--newline",
+        // The cover the YouTube view draws, written beside the audio with the same id. It
+        // needs no ffmpeg: yt-dlp saves the served JPEG/WebP untouched.
+        "--write-thumbnail",
         "-o",
         template,
         "--print",
@@ -376,11 +383,11 @@ fn fetch_args_with<'a>(
     ];
     if ffmpeg {
         args.splice(
-            4..4,
+            6..6,
             ["-x", "--audio-format", AUDIO_FORMAT, "--audio-quality", "0"],
         );
     } else {
-        args.splice(4..4, ["-f", NATIVE_FORMAT]);
+        args.splice(6..6, ["-f", NATIVE_FORMAT]);
     }
     args
 }
@@ -411,6 +418,7 @@ pub fn fetch(request: &Request, dir: &Path, cancel: Option<&Cancel>) -> Result<T
                 path: existing,
                 title: names.title,
                 artist: names.artist,
+                thumbnail: find_thumbnail(&target, &request.video_id),
             });
         }
         tracing::warn!(
@@ -476,6 +484,19 @@ pub fn fetch(request: &Request, dir: &Path, cancel: Option<&Cancel>) -> Result<T
         path,
         title,
         artist,
+        thumbnail: find_thumbnail(&target, &request.video_id),
+    })
+}
+
+/// The thumbnail yt-dlp wrote beside a download: the file named after the id with an image
+/// extension. `--write-thumbnail` keeps the served format, so it may be JPEG or WebP; the
+/// extension is the only reliable way to find it, since yt-dlp does not print it.
+fn find_thumbnail(dir: &Path, video_id: &str) -> Option<PathBuf> {
+    let entries = std::fs::read_dir(dir).ok()?;
+    entries.flatten().map(|entry| entry.path()).find(|path| {
+        path.file_stem().is_some_and(|stem| stem == video_id)
+            && extension(path)
+                .is_some_and(|ext| matches!(ext.as_str(), "jpg" | "jpeg" | "png" | "webp"))
     })
 }
 
@@ -714,6 +735,29 @@ mod tests {
         assert_eq!(loaded.title.as_deref(), Some("a\tb\nc\\d"));
         assert_eq!(loaded.artist.as_deref(), Some("x\ty"));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn given_a_fetch_then_it_asks_for_a_thumbnail_beside_the_audio() {
+        // The YouTube view draws the cover, and yt-dlp only writes one when asked. Both
+        // the flac path and the no-ffmpeg path must carry the flag.
+        for ffmpeg in [true, false] {
+            let args = fetch_args_with("out.%(ext)s", "fields", "https://youtu.be/x", ffmpeg);
+            assert!(
+                args.contains(&"--write-thumbnail"),
+                "ffmpeg={ffmpeg}: {args:?}"
+            );
+            // The flag must come before the destination and the URL.
+            let thumb = args
+                .iter()
+                .position(|arg| *arg == "--write-thumbnail")
+                .unwrap();
+            let url = args
+                .iter()
+                .position(|arg| *arg == "https://youtu.be/x")
+                .unwrap();
+            assert!(thumb < url, "the flag precedes the URL: {args:?}");
+        }
     }
 
     #[test]

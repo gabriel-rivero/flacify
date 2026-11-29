@@ -58,11 +58,54 @@ pub struct Resolved {
     pub path: PathBuf,
     pub title: Option<String>,
     pub artist: Option<String>,
+    /// The cover a fetch wrote beside the audio, for the recent entry's card.
+    pub thumbnail: Option<PathBuf>,
 }
 
 impl Resolved {
     pub fn label(&self) -> String {
         self.title.clone().unwrap_or_else(|| file_name(&self.path))
+    }
+}
+
+/// What happens when the current track ends.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Repeat {
+    /// Stop at the end of the queue.
+    #[default]
+    Off,
+    /// Wrap to the start.
+    All,
+    /// Replay the same track.
+    One,
+}
+
+impl Repeat {
+    /// The mode the store keeps, and the cycle the button walks. `parse` is the inverse;
+    /// together they round-trip what the window remembers.
+    pub fn label(self) -> &'static str {
+        match self {
+            Repeat::Off => "off",
+            Repeat::All => "all",
+            Repeat::One => "one",
+        }
+    }
+
+    pub fn parse(text: &str) -> Repeat {
+        match text {
+            "all" => Repeat::All,
+            "one" => Repeat::One,
+            _ => Repeat::Off,
+        }
+    }
+
+    /// Off → All → One → Off.
+    pub fn next(self) -> Repeat {
+        match self {
+            Repeat::Off => Repeat::All,
+            Repeat::All => Repeat::One,
+            Repeat::One => Repeat::Off,
+        }
     }
 }
 
@@ -73,9 +116,32 @@ pub struct Queue {
     cursor: usize,
     downloads: PathBuf,
     origin: String,
+    /// Off, all or one.
+    repeat: Repeat,
+    /// Whether the order is shuffled. `order` holds the play order when it is.
+    shuffle: bool,
+    /// The play order: a permutation of the indices, or the identity when not shuffled.
+    order: Vec<usize>,
+    /// Where the current entry sits in `order`, so "next" is the following one.
+    position_in_order: usize,
 }
 
 impl Queue {
+    /// A queue over already-built entries, with the identity order.
+    fn new(entries: Vec<Entry>, downloads: PathBuf, origin: String) -> Queue {
+        let order = (0..entries.len()).collect();
+        Queue {
+            entries,
+            cursor: 0,
+            downloads,
+            origin,
+            repeat: Repeat::Off,
+            shuffle: false,
+            order,
+            position_in_order: 0,
+        }
+    }
+
     /// Expand local inputs into a queue: a folder walks its audio files, an `.m3u`/`.m3u8`
     /// or `.pls` is parsed, and anything else is a single track.
     pub fn from_local(inputs: &[PathBuf], downloads: &Path) -> Result<Queue> {
@@ -124,12 +190,7 @@ impl Queue {
                 .collect::<Vec<_>>()
                 .join(", ")
         );
-        Ok(Queue {
-            entries,
-            cursor: 0,
-            downloads: downloads.to_path_buf(),
-            origin,
-        })
+        Ok(Queue::new(entries, downloads.to_path_buf(), origin))
     }
 
     /// A URL becomes a queue: `--radio` expands a video into its mix, a playlist URL is
@@ -154,12 +215,11 @@ impl Queue {
             vec![Entry::remote(request, None)]
         };
         anyhow::ensure!(!entries.is_empty(), "yt-dlp listed no tracks for {text}");
-        Ok(Queue {
+        Ok(Queue::new(
             entries,
-            cursor: 0,
-            downloads: downloads.to_path_buf(),
-            origin: format!("url · {text}"),
-        })
+            downloads.to_path_buf(),
+            format!("url · {text}"),
+        ))
     }
 
     pub fn downloads(&self) -> &Path {
@@ -187,28 +247,85 @@ impl Queue {
     }
 
     pub fn next_index(&self) -> Option<usize> {
-        (self.cursor + 1 < self.entries.len()).then_some(self.cursor + 1)
+        self.next_in_order()
     }
 
+    /// The previous index in play order, used by the store and the headless reports.
+    #[allow(dead_code)]
     pub fn previous_index(&self) -> Option<usize> {
-        self.cursor.checked_sub(1)
+        self.previous_in_order()
     }
 
-    /// Move to the next entry. `false` at the end, where the cursor stays put.
-    pub fn advance(&mut self) -> bool {
-        match self.next_index() {
-            Some(next) => {
-                self.cursor = next;
-                true
-            }
-            None => false,
+    pub fn repeat(&self) -> Repeat {
+        self.repeat
+    }
+
+    pub fn set_repeat(&mut self, repeat: Repeat) {
+        self.repeat = repeat;
+    }
+
+    pub fn shuffle(&self) -> bool {
+        self.shuffle
+    }
+
+    /// Turn shuffle on or off. On, the order is permuted with the current track first, so
+    /// turning it on does not jump away from what is playing; off, the order is the list.
+    pub fn set_shuffle(&mut self, shuffle: bool) {
+        if shuffle == self.shuffle {
+            return;
+        }
+        self.shuffle = shuffle;
+        if shuffle {
+            self.order = shuffled_order(self.entries.len(), self.cursor);
+            self.position_in_order = 0;
+        } else {
+            self.order = (0..self.entries.len()).collect();
+            self.position_in_order = self.cursor;
         }
     }
 
-    /// Move to the previous entry. `false` at the start.
+    /// The next entry in play order, without moving. The end is the end.
+    pub fn next_in_order(&self) -> Option<usize> {
+        self.order.get(self.position_in_order + 1).copied()
+    }
+
+    /// The previous entry in play order, without moving.
+    pub fn previous_in_order(&self) -> Option<usize> {
+        self.position_in_order
+            .checked_sub(1)
+            .and_then(|at| self.order.get(at))
+            .copied()
+    }
+
+    /// Move to the next entry. Honours shuffle (the next in `order`) and repeat: `One` does
+    /// nothing, so the caller replays the same track, and `All` wraps to the first of the
+    /// order, reshuffling if the queue is shuffled. `false` only when there is nowhere to go.
+    pub fn advance(&mut self) -> bool {
+        if self.repeat == Repeat::One {
+            return false;
+        }
+        if let Some(next) = self.next_in_order() {
+            self.position_in_order += 1;
+            self.cursor = next;
+            return true;
+        }
+        if self.repeat != Repeat::All || self.entries.is_empty() {
+            return false;
+        }
+        if self.shuffle {
+            self.order = shuffled_order(self.entries.len(), self.cursor);
+        }
+        self.position_in_order = 0;
+        self.cursor = self.order[0];
+        true
+    }
+
+    /// Move to the previous entry, which does not wrap even with repeat: a skip back from
+    /// the first track is a no-op, the same as any other player.
     pub fn rewind(&mut self) -> bool {
-        match self.previous_index() {
+        match self.previous_in_order() {
             Some(previous) => {
+                self.position_in_order -= 1;
                 self.cursor = previous;
                 true
             }
@@ -222,6 +339,33 @@ impl Queue {
     }
 }
 
+/// A permutation of `0..len` whose first element is `first`, then the rest in a shuffled
+/// order. Deterministic per call but not seeded: shuffle is a listening preference, not a
+/// test fixture, and `first` is kept so starting a shuffle does not change the track.
+fn shuffled_order(len: usize, first: usize) -> Vec<usize> {
+    let mut rest: Vec<usize> = (0..len).filter(|index| *index != first).collect();
+    // Fisher–Yates over the address of a process-wide counter, so repeated shuffles differ.
+    let mut seed = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|elapsed| elapsed.subsec_nanos() as u64 ^ (elapsed.as_secs() << 20))
+        .unwrap_or(0x9E37_79B9_7F4A_7C15)
+        | 1;
+    for index in (1..rest.len()).rev() {
+        // A 64-bit LCG is enough here; nothing depends on the quality of the sequence.
+        seed = seed
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        let pick = (seed >> 33) as usize % (index + 1);
+        rest.swap(index, pick);
+    }
+    let mut order = Vec::with_capacity(len);
+    if first < len {
+        order.push(first);
+    }
+    order.extend(rest);
+    order
+}
+
 /// Turn the current entry into a file: local entries already are one, remote entries are
 /// fetched (and reused, exactly as a single `play <url>` does).
 pub fn resolve(entry: &Entry, downloads: &Path, cancel: Option<&Cancel>) -> Result<Resolved> {
@@ -230,6 +374,7 @@ pub fn resolve(entry: &Entry, downloads: &Path, cancel: Option<&Cancel>) -> Resu
             path: path.clone(),
             title: None,
             artist: None,
+            thumbnail: None,
         }),
         Entry::Remote { request, .. } => {
             let track = youtube::fetch(request, downloads, cancel)?;
@@ -237,6 +382,7 @@ pub fn resolve(entry: &Entry, downloads: &Path, cancel: Option<&Cancel>) -> Resu
                 path: track.path,
                 title: track.title,
                 artist: track.artist,
+                thumbnail: track.thumbnail,
             })
         }
     }
@@ -476,6 +622,79 @@ mod tests {
         assert!(queue.rewind());
         assert_eq!(queue.cursor(), 0);
         std::fs::remove_dir_all(root).ok();
+    }
+
+    /// A queue over `n` empty files, plus the temp root so the caller cleans it up.
+    fn queue_of(n: usize, name: &str) -> (Queue, PathBuf) {
+        let root = temp_root(name);
+        for index in 0..n {
+            touch(&root.join(format!("{index}.mp3")));
+        }
+        let queue = Queue::from_local(std::slice::from_ref(&root), &root).expect("a queue");
+        (queue, root)
+    }
+
+    #[test]
+    fn given_shuffle_when_advanced_through_the_whole_queue_then_each_track_is_visited_once() {
+        let (mut queue, root) = queue_of(6, "shuffle");
+        queue.set_shuffle(true);
+        // Turning shuffle on keeps the current track playing.
+        assert_eq!(queue.cursor(), 0);
+        let mut seen = vec![queue.cursor()];
+        while queue.advance() {
+            seen.push(queue.cursor());
+        }
+        assert_eq!(seen.len(), 6, "every track was played: {seen:?}");
+        let mut sorted = seen.clone();
+        sorted.sort_unstable();
+        sorted.dedup();
+        assert_eq!(sorted.len(), 6, "no track twice: {seen:?}");
+        assert_eq!(seen[0], 0, "the first track is kept when shuffle turns on");
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn given_repeat_one_when_a_track_ends_then_the_queue_does_not_move() {
+        let (mut queue, root) = queue_of(3, "one");
+        queue.set_repeat(Repeat::One);
+        let before = queue.cursor();
+        assert!(
+            !queue.advance(),
+            "repeat one replays; the caller keeps the track"
+        );
+        assert_eq!(queue.cursor(), before);
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn given_repeat_all_when_the_last_track_ends_then_it_wraps_to_the_first() {
+        let (mut queue, root) = queue_of(3, "all");
+        queue.set_repeat(Repeat::All);
+        assert!(queue.advance());
+        assert!(queue.advance());
+        assert_eq!(queue.cursor(), 2);
+        assert!(queue.advance(), "repeat all wraps");
+        assert_eq!(queue.cursor(), 0);
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn given_repeat_off_when_the_last_track_ends_then_it_stops() {
+        let (mut queue, root) = queue_of(2, "off");
+        assert!(queue.advance());
+        assert!(!queue.advance(), "repeat off stops at the end");
+        assert_eq!(queue.cursor(), 1);
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn given_a_repeat_mode_when_round_tripped_through_its_label_then_it_is_the_same_mode() {
+        for mode in [Repeat::Off, Repeat::All, Repeat::One] {
+            assert_eq!(Repeat::parse(mode.label()), mode);
+        }
+        assert_eq!(Repeat::Off.next(), Repeat::All);
+        assert_eq!(Repeat::All.next(), Repeat::One);
+        assert_eq!(Repeat::One.next(), Repeat::Off);
     }
 
     #[test]

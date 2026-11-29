@@ -13,7 +13,7 @@
 //!
 //! Nothing here allocates, locks or logs: `fill` is called from the audio callback.
 
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use crate::frontier::{Frontier, CHUNK_FRAMES};
@@ -22,6 +22,10 @@ use crate::segments::Reader;
 
 /// How long the switch takes, in seconds.
 const RAMP_SECS: f32 = 0.008;
+
+/// How long the volume change takes to glide, in seconds. Longer than the A/B's ramp so a
+/// slider drag does not click, short enough to feel attached to the finger.
+const VOLUME_RAMP_SECS: f32 = 0.02;
 
 /// How far ahead of the playhead the frontier must be before automatic promotion, so the
 /// ramp never runs into the edge of what exists.
@@ -52,12 +56,40 @@ pub struct Controls {
     underrun_frames: AtomicU64,
     /// Set once the playhead has reached the end, so the window can advance a queue.
     at_end: AtomicBool,
+    /// Output gain as `f32` bits, and mute, which leaves the gain untouched.
+    volume: AtomicU32,
+    muted: AtomicBool,
+    /// The gain the last fill actually reached. One post-pass ramps toward [`Self::volume`]
+    /// so a slider drag does not click; the ramp state is the audio thread's alone.
+    applied_gain: AtomicU32,
 }
 
 impl Controls {
     /// Frames of silence written because a segment had not arrived.
     pub fn underrun_frames(&self) -> u64 {
         self.underrun_frames.load(Ordering::Relaxed)
+    }
+
+    /// The output volume as a linear gain, 0.0..=1.0. A muted player reads 0.
+    pub fn volume(&self) -> f32 {
+        if self.muted.load(Ordering::Relaxed) {
+            return 0.0;
+        }
+        f32::from_bits(self.volume.load(Ordering::Relaxed)).clamp(0.0, 1.0)
+    }
+
+    /// Set the gain without touching mute, so unmuting restores the level.
+    pub fn set_volume(&self, volume: f32) {
+        let clamped = volume.clamp(0.0, 1.0);
+        self.volume.store(clamped.to_bits(), Ordering::Relaxed);
+    }
+
+    pub fn is_muted(&self) -> bool {
+        self.muted.load(Ordering::Relaxed)
+    }
+
+    pub fn set_muted(&self, muted: bool) {
+        self.muted.store(muted, Ordering::Relaxed);
     }
 
     /// Whether this playback has reached the end of its track.
@@ -106,6 +138,9 @@ impl Controls {
         self.has_enhanced() && self.use_enhanced.load(Ordering::Relaxed)
     }
 
+    /// The playhead in seconds. The transport bar counts frames itself, so this is kept for
+    /// the headless reports and the tests.
+    #[allow(dead_code)]
     pub fn position_secs(&self, sample_rate: u32) -> f64 {
         self.position.load(Ordering::Relaxed) as f64 / f64::from(sample_rate)
     }
@@ -196,6 +231,8 @@ enum Source {
 pub struct Mixer {
     source: Source,
     channels: usize,
+    /// The device rate, which the volume ramp's step is computed from.
+    sample_rate: u32,
     ramp: Ramp,
     controls: Arc<Controls>,
 }
@@ -224,6 +261,9 @@ impl Mixer {
             promoted: AtomicBool::new(has_enhanced),
             underrun_frames: AtomicU64::new(0),
             at_end: AtomicBool::new(false),
+            volume: AtomicU32::new(1.0f32.to_bits()),
+            muted: AtomicBool::new(false),
+            applied_gain: AtomicU32::new(1.0f32.to_bits()),
         });
         let mixer = Self {
             source: Source::Whole {
@@ -231,6 +271,7 @@ impl Mixer {
                 enhanced: enhanced.map(Into::into),
             },
             channels,
+            sample_rate,
             ramp: Ramp::new(has_enhanced, sample_rate),
             controls: Arc::clone(&controls),
         };
@@ -262,6 +303,9 @@ impl Mixer {
             promoted: AtomicBool::new(false),
             underrun_frames: AtomicU64::new(0),
             at_end: AtomicBool::new(false),
+            volume: AtomicU32::new(1.0f32.to_bits()),
+            muted: AtomicBool::new(false),
+            applied_gain: AtomicU32::new(1.0f32.to_bits()),
         });
         let mixer = Self {
             source: Source::Progressive {
@@ -269,6 +313,7 @@ impl Mixer {
                 frontier,
             },
             channels,
+            sample_rate,
             ramp: Ramp::new(false, sample_rate),
             controls: Arc::clone(&controls),
         };
@@ -290,10 +335,14 @@ impl Mixer {
             promoted: AtomicBool::new(has_enhanced),
             underrun_frames: AtomicU64::new(0),
             at_end: AtomicBool::new(false),
+            volume: AtomicU32::new(1.0f32.to_bits()),
+            muted: AtomicBool::new(false),
+            applied_gain: AtomicU32::new(1.0f32.to_bits()),
         });
         let mixer = Self {
             source: Source::Segmented(reader),
             channels: 2,
+            sample_rate,
             ramp: Ramp::new(has_enhanced, sample_rate),
             controls: Arc::clone(&controls),
         };
@@ -318,10 +367,14 @@ impl Mixer {
             promoted: AtomicBool::new(false),
             underrun_frames: AtomicU64::new(0),
             at_end: AtomicBool::new(false),
+            volume: AtomicU32::new(1.0f32.to_bits()),
+            muted: AtomicBool::new(false),
+            applied_gain: AtomicU32::new(1.0f32.to_bits()),
         });
         let mixer = Self {
             source: Source::Live(source),
             channels,
+            sample_rate,
             ramp: Ramp::new(false, sample_rate),
             controls: Arc::clone(&controls),
         };
@@ -531,7 +584,48 @@ impl Mixer {
 
         self.ramp = ramp;
         self.controls.position.store(position, Ordering::Relaxed);
+        self.apply_volume(out, written, channels);
         written
+    }
+
+    /// Scale the interleaved frames just written toward the current volume, ramping so a
+    /// slider drag does not step.
+    ///
+    /// One gain over both sides, applied after the mix: the A/B stays sample-locked because
+    /// it changes how loud the result is, never which samples were chosen. The ramp is the
+    /// same idea as the A/B's own, at 20 ms, which is short enough to feel immediate and long
+    /// enough to hide a jump. `applied_gain` carries the position between calls, so a
+    /// changed volume glides instead of snapping. No allocation, no lock, one atomic read.
+    fn apply_volume(&mut self, out: &mut [f32], written: usize, channels: usize) {
+        let target = self.controls.volume();
+        let mut gain = f32::from_bits(self.controls.applied_gain.load(Ordering::Relaxed));
+        if written == 0 {
+            // Still settle the ramp on a silent buffer, so the next audible frame is right.
+            self.controls
+                .applied_gain
+                .store(target.to_bits(), Ordering::Relaxed);
+            return;
+        }
+        if gain == target {
+            if target == 1.0 {
+                return;
+            }
+            for sample in &mut out[..written * channels] {
+                *sample *= target;
+            }
+            return;
+        }
+        let step = 1.0 / (VOLUME_RAMP_SECS * self.sample_rate.max(1) as f32);
+        for index in 0..written {
+            gain += (target - gain).clamp(-step, step);
+            let base = index * channels;
+            for channel in 0..channels {
+                out[base + channel] *= gain;
+            }
+        }
+        self.controls
+            .applied_gain
+            .store(gain.to_bits(), Ordering::Relaxed);
     }
 
     /// Whether playback has reached the end: a file source knows its length, and a live
@@ -628,6 +722,72 @@ mod tests {
     /// `arc-swap`'s per-thread debt list, which is not part of the callback's steady state.
     fn warm_up(mixer: &mut Mixer, out: &mut [f32]) {
         mixer.fill(out);
+    }
+
+    #[test]
+    fn given_a_half_volume_when_the_ramp_settles_then_the_output_is_half_the_source() {
+        // Volume is one gain applied after the mix, so at any level the A/B stays
+        // sample-locked: what changes is the level, not which samples were chosen. The gain
+        // glides to its target over 20 ms, so this reads the track past the ramp.
+        let input = segments::memory_interleaved(2_000, 0.0, 2);
+        let (mut mixer, controls) = Mixer::new(input.clone(), None, 2, 48_000);
+        controls.set_playing(true);
+        controls.set_volume(0.5);
+        let mut out = vec![0.0f32; input.len()];
+        mixer.fill(&mut out);
+        for frame in 1_000..2_000 {
+            let source = input[frame * 2] * 0.5;
+            assert!(
+                (out[frame * 2] - source).abs() < 1e-3,
+                "out[{frame}] {} vs {}",
+                out[frame * 2],
+                source
+            );
+        }
+    }
+
+    #[test]
+    fn given_muted_when_the_ramp_settles_then_the_output_is_silence() {
+        // Mute glides like the volume slider so it does not click, so it is silent once the
+        // 20 ms ramp has run, not on the first sample.
+        let input = segments::memory_interleaved(2_000, 0.0, 2);
+        let (mut mixer, controls) = Mixer::new(input.clone(), None, 2, 48_000);
+        controls.set_playing(true);
+        controls.set_volume(1.0);
+        controls.set_muted(true);
+        let mut out = vec![1.0f32; input.len()];
+        mixer.fill(&mut out);
+        // Past the ramp (960 frames at 48 kHz), every sample is silent.
+        let settled = &out[1_200 * 2..];
+        assert!(
+            settled.iter().all(|sample| *sample == 0.0),
+            "muted is silence after the ramp"
+        );
+        // Unmuting restores the level the volume still holds.
+        controls.set_muted(false);
+        assert!((controls.volume() - 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn given_a_volume_change_when_filled_then_the_gain_glides_instead_of_stepping() {
+        // Change the volume in the middle of one fill: the gain ramps over 20 ms, so the
+        // sample right after the change is still near the old level and the end of the ramp
+        // is at the new one. A step would multiply the very next sample by a quarter.
+        let input = segments::memory_interleaved(2_000, 0.0, 2);
+        let (mut mixer, controls) = Mixer::new(input.clone(), None, 2, 48_000);
+        controls.set_playing(true);
+        // First half at full, then drop to a quarter for the rest of the same buffer.
+        let mut out = vec![0.0f32; input.len()];
+        controls.set_volume(1.0);
+        mixer.fill(&mut out[..1_000 * 2]);
+        controls.set_volume(0.25);
+        mixer.fill(&mut out[1_000 * 2..]);
+        // The first frame after the change is still close to full volume.
+        let at_change = out[1_000 * 2] / input[1_000 * 2];
+        assert!(at_change > 0.9, "no step at the change: {at_change}");
+        // By 20 ms later (960 frames) the gain has reached the target.
+        let settled = out[(1_000 + 1_000 - 1) * 2] / input[(1_000 + 1_000 - 1) * 2];
+        assert!(settled < 0.3, "the glide reaches the target: {settled}");
     }
 
     /// Move the playhead and let the worker catch up, so a fill is not comparing a decoded

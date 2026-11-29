@@ -236,6 +236,15 @@ fn given_a_wav_without_tags_when_asked_then_it_reports_none_rather_than_failing(
     let tags = decode::tags(file.path());
     assert!(tags.title.is_none());
     assert!(tags.artist.is_none());
+    // The library reads these too; a tagless file reports them as absent, never guessed.
+    assert!(tags.album.is_none());
+    assert!(tags.picture.is_none());
+    // Duration comes from the container, so even a tagless file has one.
+    assert!(
+        tags.duration_secs.unwrap_or_default() > 0.0,
+        "{:?}",
+        tags.duration_secs
+    );
 }
 
 #[test]

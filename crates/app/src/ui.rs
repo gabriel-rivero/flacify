@@ -1,9 +1,15 @@
-//! The window: one track, one switch, and the truth about what has been generated.
+//! The window: a library, a YouTube view, and a player bar that never stops being the point.
 //!
-//! Playback starts immediately; the renderer fills a frontier behind it. The switch is
-//! only enabled where generated audio actually exists, so it can never claim something
-//! the file does not have — and once the frontier is comfortably ahead it flips itself,
-//! because the point of the product is hearing the difference, not finding the button.
+//! The shell is three regions. The top bar switches between **Library** (the files in one
+//! folder, with their own embedded covers) and **YouTube** (recently played links with their
+//! thumbnails). The content in the middle is a grid of cards. The bottom bar is the player:
+//! prev/play/next, a seek line, volume, shuffle and repeat, and the product's A/B switch,
+//! which stays its own control (ADR-017). The waveform, spectrum and render status live in a
+//! details drawer that opens above the bar, so the diagnosis is present without dominating.
+//!
+//! Playback starts only once the generated band exists for the first note; the renderer fills
+//! a frontier behind the playhead and the window waits out a model load rather than starting
+//! on the original. What is left of the old panel is reused through [`details`].
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -19,13 +25,24 @@ use crate::frontier::Frontier;
 use crate::playlist;
 use crate::process::Cancel;
 use crate::render_status::RenderStatus;
+use crate::scan::{self, TrackRow};
 use crate::segments::Resident;
 use crate::session::{needs_setup, LivePlayback, Playback, SegmentView, Session, SinkRoute};
 use crate::setup;
 use crate::sink::{CaptureState, SILENT_HINT};
 use crate::source::SecondPeaks;
 use crate::spectrum;
+use crate::store::{Played, Store, View};
 use crate::youtube;
+
+mod art;
+mod details;
+mod library;
+mod recents;
+mod theme;
+mod transport;
+
+use art::TextureCache;
 
 /// What the window needs to know about the track, none of it expensive.
 pub struct TrackInfo {
@@ -40,7 +57,6 @@ pub struct TrackInfo {
     /// Loudness gain applied to the generated side, for the status line.
     pub gain_db: f64,
 }
-
 /// A remote entry being fetched on its own thread, so the window never blocks on yt-dlp.
 struct PendingFetch {
     index: usize,
@@ -69,7 +85,10 @@ fn radio_requested(text: &str, radio_seed: bool) -> bool {
     radio_seed && youtube::parse(text).is_some() && !youtube::is_playlist_url(text)
 }
 
-/// What the current queue entry is doing.
+/// What the current queue entry is doing. The label feeds the queue strip drawn by
+/// [`PlayerApp::draw_queue`], which the details drawer still calls through
+/// [`PlayerApp::draw_transport`].
+#[allow(dead_code)]
 enum LoadState {
     Ready,
     Fetching { label: String },
@@ -126,6 +145,157 @@ pub struct PlayerApp {
     radio_seed: bool,
     /// A pasted URL being listed, so the window keeps drawing while yt-dlp works.
     pending_queue: Option<PendingQueue>,
+    /// The library folder's rows, filled by a background scan.
+    library: Library,
+    /// The download directory, so the library does not list a fetched track twice.
+    downloads: PathBuf,
+    /// Textures for embedded covers and thumbnails, decoded once and reused.
+    textures: TextureCache,
+    /// The settings this window changes, written back when they change.
+    store: Store,
+    /// Whether the details drawer (waveform, spectrum, render status) is open.
+    details_open: bool,
+    /// The folder browser, while it is open.
+    picker: Option<FolderPicker>,
+}
+
+/// The library panel: the folder being listed and the rows read from it so far.
+struct Library {
+    folder: Option<PathBuf>,
+    rows: Vec<TrackRow>,
+    /// Set while a scan is running, with the progress the last row reported.
+    scanning: Option<(usize, usize)>,
+    /// Receives rows as the background scan finds them.
+    receiver: Option<std::sync::mpsc::Receiver<scan::Scanned>>,
+    /// Set when a scan could not start or finished with an error.
+    error: Option<String>,
+}
+
+impl Library {
+    /// Empty, with no folder: what a first run with no music folder looks like.
+    fn empty() -> Library {
+        Library {
+            folder: None,
+            rows: Vec::new(),
+            scanning: None,
+            receiver: None,
+            error: None,
+        }
+    }
+
+    /// Start from a remembered store: the folder it last had, or none so the caller falls
+    /// back to the platform music folder.
+    fn starting(store: &Store) -> Library {
+        Library {
+            folder: store.folder.clone(),
+            rows: Vec::new(),
+            scanning: None,
+            receiver: None,
+            error: None,
+        }
+    }
+}
+
+/// A tiny in-window folder browser, because a native dialog would cost a platform toolkit.
+///
+/// One directory at a time: the parent, the sub-directories, and "use this folder". It holds
+/// no state the app needs beyond the current path, so it lives for as long as the modal is up.
+struct FolderPicker {
+    current: PathBuf,
+    error: Option<String>,
+}
+
+impl FolderPicker {
+    fn new(start: Option<PathBuf>) -> FolderPicker {
+        let current = start
+            .filter(|path| path.is_dir())
+            .or_else(|| std::env::current_dir().ok())
+            .unwrap_or_else(|| PathBuf::from("."));
+        FolderPicker {
+            current,
+            error: None,
+        }
+    }
+
+    /// Draw the modal. Returns the chosen folder, or `None` while it is still open.
+    fn show(&mut self, ctx: &egui::Context) -> (Option<PathBuf>, bool) {
+        let mut chosen = None;
+        let mut open = true;
+        let mut close = false;
+        egui::Window::new("Open a folder")
+            .collapsible(false)
+            .resizable(true)
+            .default_size([560.0, 420.0])
+            .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+            .open(&mut open)
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    if ui.button("⬆ Up").clicked() {
+                        if let Some(parent) = self.current.parent() {
+                            self.current = parent.to_path_buf();
+                            self.error = None;
+                        }
+                    }
+                    ui.label(
+                        egui::RichText::new(self.current.display().to_string())
+                            .size(theme::caption_size())
+                            .color(theme::TEXT_WEAK),
+                    );
+                });
+                ui.add_space(theme::GAP_SMALL);
+                if let Some(error) = &self.error {
+                    ui.colored_label(theme::WARN, error);
+                }
+                egui::ScrollArea::vertical()
+                    .max_height(280.0)
+                    .show(ui, |ui| {
+                        let mut folders: Vec<PathBuf> = std::fs::read_dir(&self.current)
+                            .map(|entries| {
+                                entries
+                                    .flatten()
+                                    .map(|entry| entry.path())
+                                    .filter(|path| path.is_dir())
+                                    .collect()
+                            })
+                            .unwrap_or_default();
+                        folders.sort_by_key(|path| {
+                            path.file_name()
+                                .map(|name| name.to_string_lossy().to_lowercase())
+                                .unwrap_or_default()
+                        });
+                        if folders.is_empty() {
+                            ui.label(
+                                egui::RichText::new("(no sub-folders)")
+                                    .color(theme::TEXT_WEAK)
+                                    .size(theme::caption_size()),
+                            );
+                        }
+                        for folder in folders {
+                            let name = folder
+                                .file_name()
+                                .map(|name| name.to_string_lossy().into_owned())
+                                .unwrap_or_default();
+                            if ui.selectable_label(false, format!("📁 {name}")).clicked() {
+                                self.current = folder;
+                                self.error = None;
+                            }
+                        }
+                    });
+                ui.add_space(theme::GAP_SMALL);
+                ui.horizontal(|ui| {
+                    if ui.button("Use this folder").clicked() {
+                        chosen = Some(self.current.clone());
+                    }
+                    if ui.button("Cancel").clicked() {
+                        close = true;
+                    }
+                });
+            });
+        if close || !open {
+            return (None, true);
+        }
+        (chosen, false)
+    }
 }
 
 /// No more waveform bars than this; a pixel is narrower than a bar worth drawing.
@@ -138,6 +308,9 @@ pub(crate) const START_BUDGET_SECS: f64 = 30.0;
 
 /// The parts of the window, in the order they draw. The match in `draw_transport` is
 /// exhaustive, so a new variant does not compile until its drawing exists.
+/// The parts of the window the old panel drew, in its order. [`PlayerApp::draw_transport`]
+/// walks it and the ordering test pins it, even though the shell now draws the live window.
+#[allow(dead_code)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum TransportSection {
     Heading,
@@ -161,6 +334,7 @@ enum TransportSection {
 
 /// The draw order. Add a variant here as well as to `TransportSection`; a list entry with
 /// no arm is a compile error, an arm with no list entry is a section that never draws.
+#[allow(dead_code)]
 const TRANSPORT_SECTIONS: [TransportSection; 17] = [
     TransportSection::Heading,
     TransportSection::Toggle,
@@ -200,6 +374,19 @@ impl PlayerApp {
             false => engine.device_rate as usize,
         };
         let prebuffer_frames = (engine.device_rate as usize).saturating_mul(2);
+        // The remembered settings and folder; a store that cannot be read is defaults.
+        let (store, downloads, library) = match setup::Paths::discover() {
+            Ok(paths) => {
+                let store = Store::load(&paths);
+                let downloads = paths.downloads_dir();
+                let library = Library::starting(&store);
+                (store, downloads, library)
+            }
+            Err(_) => (Store::default(), PathBuf::new(), Library::empty()),
+        };
+        // Restore the level the player was left at, so a restart is not a jump to full.
+        engine.controls.set_volume(store.volume);
+        engine.controls.set_muted(store.muted);
         Self {
             session,
             engine,
@@ -227,6 +414,12 @@ impl PlayerApp {
             url: String::new(),
             radio_seed: false,
             pending_queue: None,
+            library,
+            downloads,
+            textures: TextureCache::default(),
+            store,
+            details_open: false,
+            picker: None,
         }
     }
 
@@ -285,6 +478,20 @@ impl PlayerApp {
         self.error = None;
         self.load_state = LoadState::Ready;
         self.auto_advanced = false;
+        // Record the play here, the one place every path into playback goes through, so a
+        // card, a drop, the queue's next track and a replayed URL all reach the recents.
+        let source = self
+            .queue
+            .as_ref()
+            .and_then(|queue| queue.current())
+            .map(|entry| match entry {
+                playlist::Entry::Local { path, .. } => path.display().to_string(),
+                playlist::Entry::Remote { request, .. } => request.url.clone(),
+            })
+            .unwrap_or_else(|| path.display().to_string());
+        let title = self.info.title.clone();
+        let artist = self.info.artist.clone();
+        self.record_play(source, path, title.as_deref(), artist.as_deref(), None);
         true
     }
 
@@ -553,29 +760,423 @@ impl PlayerApp {
         }
     }
 
-    fn draw_transport(&mut self, ui: &mut egui::Ui) {
-        // The first progressive render cannot know the device until the worker has loaded;
-        // the panel keeps asking so the status line says `cuda` once it does instead of
-        // reporting "rendering" for the life of the track.
+    /// Open the remembered folder, or the platform music folder on a first run, and start
+    /// reading it on a thread.
+    fn start_library(&mut self, folder: Option<PathBuf>) {
+        let folder = folder.or_else(default_music_folder);
+        self.library.folder = folder.clone();
+        self.library.rows.clear();
+        self.library.error = None;
+        let Some(folder) = folder else {
+            self.library.scanning = None;
+            return;
+        };
+        self.library.receiver = Some(scan::scan_in_background(&folder));
+        self.library.scanning = Some((0, 0));
+    }
+
+    /// Take the rows a background scan has sent so far, without blocking.
+    fn poll_scan(&mut self) {
+        let Some(receiver) = &self.library.receiver else {
+            return;
+        };
+        loop {
+            match receiver.try_recv() {
+                Ok(scan::Scanned::Row(row)) => {
+                    if let Some((done, _)) = self.library.scanning.as_mut() {
+                        *done += 1;
+                    }
+                    self.library.rows.push(row);
+                }
+                Ok(scan::Scanned::Failed { path, error }) => {
+                    if let Some((done, _)) = self.library.scanning.as_mut() {
+                        *done += 1;
+                    }
+                    tracing::warn!(path = %path.display(), %error, "library skipped a file");
+                }
+                Ok(scan::Scanned::Done(total)) => {
+                    self.library.scanning = None;
+                    self.library.receiver = None;
+                    self.library
+                        .rows
+                        .sort_by_key(|row| row.title.to_lowercase());
+                    let _ = total;
+                    return;
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => return,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    self.library.scanning = None;
+                    self.library.receiver = None;
+                    return;
+                }
+            }
+        }
+    }
+
+    /// Write the settings that changed this frame. Called only when something did, so a
+    /// playing window does not rewrite the file every frame.
+    fn save_store(&self) {
+        if let Ok(paths) = setup::Paths::discover() {
+            self.store.save(&paths);
+        }
+    }
+
+    /// Remember that a track is playing, for the YouTube view, and persist it.
+    ///
+    /// `source` is what a replay needs: the file path for a local track, or the canonical URL
+    /// for a fetched one. `video_id` is set only for a fetch, which is what makes a card's
+    /// Radio button and its thumbnail meaningful.
+    fn record_play(
+        &mut self,
+        source: String,
+        path: &Path,
+        title: Option<&str>,
+        artist: Option<&str>,
+        thumbnail: Option<&Path>,
+    ) {
+        let video_id = path
+            .starts_with(&self.downloads)
+            .then(|| path.parent().and_then(|parent| parent.file_name()))
+            .flatten()
+            .map(|name| name.to_string_lossy().into_owned());
+        let thumbnail = thumbnail
+            .map(Path::to_path_buf)
+            .or_else(|| video_id.as_deref().and_then(|id| nearest_image(path, id)));
+        let entry = Played {
+            source,
+            title: title
+                .map(str::to_string)
+                .unwrap_or_else(|| file_name_of(path)),
+            artist: artist.map(str::to_string),
+            video_id,
+            thumbnail: thumbnail.map(|path| path.display().to_string()),
+            played_at: crate::store::now_secs(),
+        };
+        self.store.record(entry);
+        self.save_store();
+    }
+
+    /// Play a library row now: a queue of one, so nothing else starts.
+    fn play_row(&mut self, row: &TrackRow) {
+        let downloads = self.downloads.clone();
+        match playlist::Queue::from_local(std::slice::from_ref(&row.path), &downloads) {
+            Ok(queue) => {
+                if let Some(entry) = queue.current() {
+                    if let Ok(resolved) = playlist::resolve(entry, &downloads, None) {
+                        self.load_queue(queue, resolved);
+                    }
+                }
+            }
+            Err(error) => self.error = Some(format!("{error:#}")),
+        }
+    }
+
+    /// Play a remembered track again: a local path directly, or a remote one by its URL,
+    /// which fetches it if the download was evicted.
+    fn play_recent(&mut self, played: &Played) {
+        let downloads = self.downloads.clone();
+        let remote = youtube::parse(&played.source).is_some();
+        let queue = if remote {
+            playlist::Queue::from_url(&played.source, &downloads, false, true)
+        } else {
+            playlist::Queue::from_local(&[PathBuf::from(&played.source)], &downloads)
+        };
+        match queue {
+            Ok(queue) => {
+                if let Some(entry) = queue.current() {
+                    if let Ok(resolved) = playlist::resolve(entry, &downloads, None) {
+                        self.load_queue(queue, resolved);
+                    }
+                }
+            }
+            Err(error) => self.error = Some(format!("{error:#}")),
+        }
+    }
+
+    /// Start a new queue and playback, keeping the resident worker. The play is recorded by
+    /// [`Self::load`], which is the one place every route into playback goes through.
+    fn load_queue(&mut self, queue: playlist::Queue, resolved: playlist::Resolved) {
+        if self.load(&resolved.path) {
+            self.queue = Some(queue);
+            self.prefetch_next();
+        }
+    }
+
+    /// Top bar: the title, the two views, the folder action, and the details toggle.
+    fn draw_shell_top(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal_centered(|ui| {
+            ui.add_space(theme::GAP);
+            ui.label(
+                egui::RichText::new("flacify")
+                    .size(theme::title_size())
+                    .strong()
+                    .color(theme::TEXT),
+            );
+            ui.add_space(theme::GAP);
+            for (view, label) in [(View::Library, "Library"), (View::Youtube, "YouTube")] {
+                if ui
+                    .selectable_label(self.store.view == view, label)
+                    .clicked()
+                    && self.store.view != view
+                {
+                    self.store.view = view;
+                    self.save_store();
+                }
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.add_space(theme::GAP);
+                if ui.button("📁 Open folder…").clicked() {
+                    self.open_picker();
+                }
+                if let Some(folder) = self.library.folder.clone() {
+                    ui.label(
+                        egui::RichText::new(short_path(&folder))
+                            .size(theme::caption_size())
+                            .color(theme::TEXT_WEAK),
+                    );
+                }
+            });
+        });
+    }
+
+    /// The A/B switch's caption and whether it may be used, from the app's own state.
+    fn switch_state(&self, prepared_frames: usize) -> (&'static str, bool) {
+        let controls = &self.engine.controls;
+        let generated_here =
+            prepared_frames >= controls.position_frames() + self.promote_margin.min(48_000);
+        (
+            toggle_label(controls.has_enhanced(), controls.is_enhanced()),
+            controls.has_enhanced() && generated_here,
+        )
+    }
+
+    /// Apply the bottom bar's requests after it drew.
+    fn apply_transport(&mut self, response: transport::Response) {
+        if response.previous {
+            self.previous_track();
+        }
+        if response.next {
+            self.next_track();
+        }
+        if response.play_pause {
+            let controls = &self.engine.controls;
+            controls.set_playing(!controls.is_playing());
+        }
+        if let Some(fraction) = response.seek_fraction {
+            let rate = self.engine.device_rate.max(1);
+            let frames = self.engine.controls.frames.max(1);
+            self.engine
+                .controls
+                .seek_frames((fraction * frames as f32) as usize);
+            let _ = rate;
+        }
+        if response.toggle_switch {
+            self.engine.controls.toggle();
+        }
+        if let Some(shuffle) = response.shuffle {
+            if let Some(queue) = self.queue.as_mut() {
+                queue.set_shuffle(shuffle);
+            }
+            self.store.shuffle = shuffle;
+            self.save_store();
+        }
+        if let Some(repeat) = response.repeat {
+            if let Some(queue) = self.queue.as_mut() {
+                queue.set_repeat(repeat);
+            }
+            self.store.repeat = repeat.label().to_string();
+            self.save_store();
+        }
+        if let Some(volume) = response.volume {
+            self.engine.controls.set_volume(volume);
+            self.store.volume = volume;
+            if self.engine.controls.is_muted() {
+                self.engine.controls.set_muted(false);
+                self.store.muted = false;
+            }
+            self.save_store();
+        }
+        if let Some(mute) = response.mute {
+            self.engine.controls.set_muted(mute);
+            self.store.muted = mute;
+            self.save_store();
+        }
+        if response.toggle_details {
+            self.details_open = !self.details_open;
+        }
+    }
+
+    /// Open the folder browser. There is no native dialog on purpose (it would pull GTK or a
+    /// portal stack into the Linux package); [`FolderPicker`] is a small in-window browser
+    /// drawn as a modal, so it runs across frames instead of blocking the UI thread.
+    fn open_picker(&mut self) {
+        let start = self
+            .library
+            .folder
+            .clone()
+            .or_else(default_music_folder)
+            .or_else(|| std::env::current_dir().ok());
+        self.picker = Some(FolderPicker::new(start));
+    }
+
+    /// The window title follows the track, and the model's device is re-read until it is
+    /// known, so the status line says `cuda` once the worker has loaded rather than
+    /// "rendering" for the life of the track.
+    fn update_status_lines(&mut self, ctx: &egui::Context) {
+        if self.title_dirty {
+            self.title_dirty = false;
+            let name = self
+                .path
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "flacify".to_string());
+            ctx.send_viewport_cmd(egui::ViewportCommand::Title(format!("flacify — {name}")));
+        }
         if self.info.device == "rendering" {
             if let Some(device) = self.session.worker().device() {
                 self.info.device = device;
             }
         }
-        // One read of the frontier, so two sections cannot disagree about this frame.
+    }
+
+    /// Draw the whole shell: top bar, the active view, the details drawer above the bar, and
+    /// the transport bar itself.
+    fn draw_shell(&mut self, ctx: &egui::Context) {
+        egui::TopBottomPanel::top("shell-top")
+            .exact_height(theme::TOP_BAR)
+            .show(ctx, |ui| self.draw_shell_top(ui));
+
         let prepared_frames = self.ready_frames();
+        egui::TopBottomPanel::bottom("shell-bottom")
+            .exact_height(theme::BOTTOM_BAR)
+            .show(ctx, |ui| {
+                let controls = Arc::clone(&self.engine.controls);
+                let (switch_label, switch_enabled) = self.switch_state(prepared_frames);
+                let title = self
+                    .info
+                    .title
+                    .clone()
+                    .unwrap_or_else(|| self.info.name.clone());
+                let artist = self.info.artist.clone();
+                let (shuffle, repeat) = self
+                    .queue
+                    .as_ref()
+                    .map(|queue| (queue.shuffle(), queue.repeat()))
+                    .unwrap_or((
+                        self.store.shuffle,
+                        playlist::Repeat::parse(&self.store.repeat),
+                    ));
+                let bar = transport::Bar {
+                    controls: &controls,
+                    sample_rate: self.engine.device_rate,
+                    title: &title,
+                    artist: artist.as_deref(),
+                    switch_label,
+                    switch_enabled,
+                    shuffle,
+                    repeat,
+                    details_open: self.details_open,
+                    seekable: self.live.is_none(),
+                };
+                let response = transport::show(ui, &bar);
+                self.apply_transport(response);
+            });
+
+        if self.details_open {
+            egui::TopBottomPanel::bottom("shell-details")
+                .resizable(true)
+                .default_height(300.0)
+                .min_height(160.0)
+                .show(ctx, |ui| {
+                    egui::ScrollArea::vertical()
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
+                            details::show(self, ui, prepared_frames);
+                        });
+                });
+        }
+
+        egui::CentralPanel::default().show(ctx, |ui| {
+            let action = match self.store.view {
+                View::Library => library::show(
+                    ui,
+                    &self.library.rows,
+                    self.library.folder.as_deref(),
+                    self.library.scanning,
+                    Some(self.path.as_path()),
+                    &mut self.textures,
+                ),
+                View::Youtube => {
+                    let busy = self
+                        .pending_queue
+                        .as_ref()
+                        .map(|pending| format!("listing {}…", pending.label));
+                    let action = recents::show(
+                        ui,
+                        &mut self.url,
+                        &mut self.radio_seed,
+                        &self.store.recents,
+                        busy.as_deref(),
+                        &mut self.textures,
+                    );
+                    match action {
+                        recents::Action::Play(played) => self.play_recent(&played),
+                        recents::Action::Radio(played) => {
+                            let url = played
+                                .video_id
+                                .as_ref()
+                                .map(|id| format!("https://www.youtube.com/watch?v={id}"))
+                                .unwrap_or_else(|| played.source.clone());
+                            self.url = url;
+                            self.radio_seed = true;
+                            self.submit_url();
+                        }
+                        recents::Action::Submit(text) => {
+                            self.url = text;
+                            self.submit_url();
+                        }
+                        recents::Action::None => {}
+                    }
+                    library::Action::None
+                }
+            };
+            if let library::Action::Play(row) = action {
+                self.play_row(&row);
+            }
+        });
+
+        if let Some(picker) = self.picker.as_mut() {
+            let (chosen, cancelled) = picker.show(ctx);
+            if let Some(folder) = chosen {
+                self.picker = None;
+                self.store.folder = Some(folder.clone());
+                self.save_store();
+                self.start_library(Some(folder));
+            } else if cancelled {
+                self.picker = None;
+            }
+        }
+    }
+
+    /// The one ordered list of the panel's sections, kept for [`Self::draw_transport`] and the
+    /// ordering test; the live window draws the pieces it wants through [`details`].
+    #[allow(dead_code)]
+    fn draw_transport(&mut self, ui: &mut egui::Ui) {
+        // Kept as one ordered list of the sections the old panel drew, so the drawer's parts
+        // and their order stay pinned by `given_the_transport_sections_when_listed_then_they_draw_in_this_order`.
+        // The shell draws the live window; this is the single definition of the old order.
         for section in TRANSPORT_SECTIONS {
             match section {
                 TransportSection::Heading => self.draw_heading(ui),
-                TransportSection::Toggle => self.draw_toggle(ui, prepared_frames),
+                TransportSection::Toggle => self.draw_toggle(ui, self.ready_frames()),
                 TransportSection::Queue => self.draw_queue(ui),
                 TransportSection::Url => self.draw_url(ui),
                 TransportSection::Spectrum => self.draw_spectrum(ui),
                 TransportSection::Waveform => self.draw_waveform(ui),
                 TransportSection::KeyHint => self.draw_key_hint(ui),
-                TransportSection::Playback => self.draw_playback(ui, prepared_frames),
+                TransportSection::Playback => self.draw_playback(ui, self.ready_frames()),
                 TransportSection::Progress => self.draw_progress(ui),
-                TransportSection::RenderStatus => self.draw_render_status(ui, prepared_frames),
+                TransportSection::RenderStatus => self.draw_render_status(ui, self.ready_frames()),
                 TransportSection::Live => self.draw_live(ui),
                 TransportSection::Sink => self.draw_sink(ui),
                 TransportSection::Metadata => self.draw_metadata(ui),
@@ -1633,11 +2234,25 @@ impl eframe::App for PlayerApp {
 
         self.poll_fetch();
         self.poll_queue();
+        self.poll_scan();
         self.auto_advance();
         self.maybe_start();
 
+        // The library opens once, on the first frame, so the window is on screen before a
+        // large folder starts reading.
+        if self.library.receiver.is_none() && self.library.rows.is_empty() {
+            let folder = self.library.folder.clone().or_else(default_music_folder);
+            if folder.is_some() && self.library.folder.is_none() {
+                self.library.folder = folder;
+            }
+            if self.library.folder.is_some() && self.library.scanning.is_none() {
+                self.start_library(self.library.folder.clone());
+            }
+        }
+
         let mut next = false;
         let mut previous = false;
+        self.update_status_lines(ctx);
         // A focused text field owns the keyboard: `b` in `youtu.be` is a letter, not a
         // track change, and space in a paste must not toggle the A/B switch.
         if !ctx.wants_keyboard_input() {
@@ -1666,7 +2281,11 @@ impl eframe::App for PlayerApp {
             });
         }
         let playing = self.engine.controls.is_playing();
-        if playing || self.pending_queue.is_some() || self.pending.is_some() {
+        if playing
+            || self.pending_queue.is_some()
+            || self.pending.is_some()
+            || self.library.scanning.is_some()
+        {
             ctx.request_repaint_after(Duration::from_millis(33));
         } else {
             ctx.request_repaint_after(Duration::from_millis(250));
@@ -1678,7 +2297,7 @@ impl eframe::App for PlayerApp {
             self.previous_track();
         }
 
-        egui::CentralPanel::default().show(ctx, |ui| self.draw_transport(ui));
+        self.draw_shell(ctx);
     }
 }
 
@@ -1698,19 +2317,87 @@ impl Drop for PlayerApp {
 pub fn run(app: impl eframe::App + 'static) -> eframe::Result<()> {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_inner_size([560.0, 560.0])
-            .with_resizable(false)
+            .with_inner_size(theme::WINDOW_SIZE)
+            .with_min_inner_size(theme::WINDOW_MIN)
+            .with_resizable(true)
             .with_title("flacify"),
         ..Default::default()
     };
-    eframe::run_native("flacify", options, Box::new(|_cc| Ok(Box::new(app))))
+    eframe::run_native(
+        "flacify",
+        options,
+        Box::new(|cc| {
+            theme::install(&cc.egui_ctx);
+            Ok(Box::new(app))
+        }),
+    )
 }
 
-/// The window before anything is playing: the app launched with no argument.
+/// The platform's usual music folder, when the user has not picked one yet.
+fn default_music_folder() -> Option<PathBuf> {
+    #[cfg(windows)]
+    {
+        std::env::var_os("USERPROFILE")
+            .map(|home| PathBuf::from(home).join("Music"))
+            .filter(|path| path.is_dir())
+    }
+    #[cfg(not(windows))]
+    {
+        std::env::var_os("HOME")
+            .map(|home| PathBuf::from(home).join("Music"))
+            .filter(|path| path.is_dir())
+    }
+}
+
+/// A path with the home directory elided to `~`, for the top bar.
+fn short_path(path: &Path) -> String {
+    let text = path.display().to_string();
+    for key in ["USERPROFILE", "HOME"] {
+        if let Some(home) = std::env::var_os(key) {
+            let home = PathBuf::from(home);
+            if let Ok(rest) = path.strip_prefix(&home) {
+                return format!("~/{}", rest.display());
+            }
+        }
+    }
+    text
+}
+
+fn file_name_of(path: &Path) -> String {
+    path.file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| path.display().to_string())
+}
+
+fn is_image(path: &Path) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .map(|ext| {
+            matches!(
+                ext.to_ascii_lowercase().as_str(),
+                "jpg" | "jpeg" | "png" | "webp"
+            )
+        })
+        .unwrap_or(false)
+}
+
+/// The image named after `id` in the track's own directory, when the fetch's thumbnail path
+/// was not supplied but yt-dlp wrote one.
+fn nearest_image(path: &Path, id: &str) -> Option<PathBuf> {
+    let dir = path.parent()?;
+    std::fs::read_dir(dir)
+        .ok()?
+        .flatten()
+        .map(|entry| entry.path())
+        .find(|file| file.file_stem().is_some_and(|stem| stem == id) && is_image(file))
+}
+
+/// The window before anything is playing: the app launched with no argument. The two states
+/// that own a large struct are boxed, so the enum stays small.
 enum EmptyState {
     Waiting,
-    Player(PlayerApp),
-    Setup(first_run::FirstRun),
+    Player(Box<PlayerApp>),
+    Setup(Box<first_run::FirstRun>),
 }
 
 struct EmptyApp {
@@ -1723,10 +2410,20 @@ struct EmptyApp {
     radio_seed: bool,
     /// A pasted URL being listed and fetched, so the window keeps drawing.
     pending: Option<PendingOpen>,
+    /// The same library, recents and settings the playing window uses, so the launch screen
+    /// is the player's shell with nothing playing yet.
+    store: Store,
+    library: Library,
+    downloads: PathBuf,
+    textures: TextureCache,
+    picker: Option<FolderPicker>,
 }
 
 impl EmptyApp {
     fn new(paths: setup::Paths, splice: bool) -> Self {
+        let store = Store::load(&paths);
+        let library = Library::starting(&store);
+        let downloads = paths.downloads_dir();
         Self {
             paths,
             splice,
@@ -1735,14 +2432,70 @@ impl EmptyApp {
             url: String::new(),
             radio_seed: false,
             pending: None,
+            store,
+            library,
+            downloads,
+            textures: TextureCache::default(),
+            picker: None,
         }
     }
 
-    /// Build a queue from dropped paths and start it. These are filesystem paths, so no
-    /// network is touched here and the UI thread does not block on a download.
-    fn open(&mut self, dropped: &[PathBuf]) {
-        let downloads = self.paths.downloads_dir();
-        let queue = match playlist::Queue::from_local(dropped, &downloads) {
+    /// Open the remembered folder, or the music folder, on a background scan.
+    fn start_library(&mut self) {
+        let folder = self.library.folder.clone().or_else(default_music_folder);
+        self.library.folder = folder.clone();
+        self.library.rows.clear();
+        let Some(folder) = folder else {
+            self.library.scanning = None;
+            return;
+        };
+        self.library.receiver = Some(scan::scan_in_background(&folder));
+        self.library.scanning = Some((0, 0));
+    }
+
+    fn poll_scan(&mut self) {
+        let Some(receiver) = &self.library.receiver else {
+            return;
+        };
+        loop {
+            match receiver.try_recv() {
+                Ok(scan::Scanned::Row(row)) => {
+                    if let Some((done, _)) = self.library.scanning.as_mut() {
+                        *done += 1;
+                    }
+                    self.library.rows.push(row);
+                }
+                Ok(scan::Scanned::Failed { .. }) => {
+                    if let Some((done, _)) = self.library.scanning.as_mut() {
+                        *done += 1;
+                    }
+                }
+                Ok(scan::Scanned::Done(_)) => {
+                    self.library.scanning = None;
+                    self.library.receiver = None;
+                    self.library
+                        .rows
+                        .sort_by_key(|row| row.title.to_lowercase());
+                    return;
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => return,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    self.library.scanning = None;
+                    self.library.receiver = None;
+                    return;
+                }
+            }
+        }
+    }
+
+    fn save_store(&self) {
+        self.store.save(&self.paths);
+    }
+
+    /// Play a library row or a recent from the launch screen: replace the window's state
+    /// with a player once a queue and a first track are in hand.
+    fn play_paths(&mut self, inputs: &[PathBuf]) {
+        let queue = match playlist::Queue::from_local(inputs, &self.downloads) {
             Ok(queue) => queue,
             Err(error) => {
                 self.error = Some(format!("{error:#}"));
@@ -1753,14 +2506,10 @@ impl EmptyApp {
             self.error = Some("the queue is empty".to_string());
             return;
         };
-        let resolved = match playlist::resolve(entry, &downloads, None) {
-            Ok(resolved) => resolved,
-            Err(error) => {
-                self.error = Some(format!("{error:#}"));
-                return;
-            }
-        };
-        self.open_queue(queue, resolved);
+        match playlist::resolve(entry, &self.downloads, None) {
+            Ok(resolved) => self.open_queue(queue, resolved),
+            Err(error) => self.error = Some(format!("{error:#}")),
+        }
     }
 
     /// A pasted URL is listed and its first track fetched on a thread; the window that has
@@ -1820,15 +2569,16 @@ impl EmptyApp {
         };
         match session.open(&resolved.path) {
             Ok(playback) => {
-                self.state = EmptyState::Player(PlayerApp::with_queue(session, playback, queue));
+                self.state =
+                    EmptyState::Player(Box::new(PlayerApp::with_queue(session, playback, queue)));
                 self.error = None;
             }
             Err(error) if needs_setup(&error) => {
-                self.state = EmptyState::Setup(first_run::FirstRun::with_queue(
+                self.state = EmptyState::Setup(Box::new(first_run::FirstRun::with_queue(
                     self.paths.clone(),
                     queue,
                     self.splice,
-                ));
+                )));
                 self.error = None;
             }
             Err(error) => {
@@ -1855,7 +2605,16 @@ impl eframe::App for EmptyApp {
             EmptyState::Waiting => {}
         }
 
+        // The first scan starts on the first frame, not in `new`, so the window is on screen
+        // when a large folder begins reading rather than delayed by it.
+        if self.library.folder.is_none()
+            && self.library.receiver.is_none()
+            && self.library.rows.is_empty()
+        {
+            self.start_library();
+        }
         self.poll_open();
+        self.poll_scan();
 
         let dropped: Vec<PathBuf> = ctx.input(|input| {
             input
@@ -1866,54 +2625,124 @@ impl eframe::App for EmptyApp {
                 .collect()
         });
         if !dropped.is_empty() {
-            self.open(&dropped);
+            self.play_paths(&dropped);
             ctx.request_repaint();
             return;
         }
 
-        egui::CentralPanel::default().show(ctx, |ui| {
-            ui.add_space(12.0);
-            ui.label(egui::RichText::new("flacify").size(20.0).strong());
-            ui.add_space(4.0);
-            ui.label(
-                egui::RichText::new("drop an audio file, a folder, or an .m3u/.pls playlist")
-                    .weak(),
-            );
-            ui.add_space(10.0);
-            let listing = self
-                .pending
-                .as_ref()
-                .map(|pending| format!("listing and fetching {}…", pending.label));
-            let busy = self.pending.is_some();
-            ui.horizontal(|ui| {
-                let response = ui.add_enabled(
-                    !busy,
-                    egui::TextEdit::singleline(&mut self.url)
-                        .hint_text("or paste a YouTube or yt-dlp URL")
-                        .desired_width((ui.available_width() - 150.0).max(80.0)),
-                );
-                let entered =
-                    response.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
-                let ready = !busy && !self.url.trim().is_empty();
-                if ui
-                    .add_enabled(ready, egui::Button::new("Play URL"))
-                    .clicked()
-                    || (entered && ready)
-                {
-                    self.submit_url();
-                }
-                ui.add_enabled(!busy, egui::Checkbox::new(&mut self.radio_seed, "radio"));
+        egui::TopBottomPanel::top("empty-top")
+            .exact_height(theme::TOP_BAR)
+            .show(ctx, |ui| {
+                ui.horizontal_centered(|ui| {
+                    ui.add_space(theme::GAP);
+                    ui.label(
+                        egui::RichText::new("flacify")
+                            .size(theme::title_size())
+                            .strong(),
+                    );
+                    ui.add_space(theme::GAP);
+                    for (view, label) in [(View::Library, "Library"), (View::Youtube, "YouTube")] {
+                        if ui
+                            .selectable_label(self.store.view == view, label)
+                            .clicked()
+                        {
+                            self.store.view = view;
+                            self.save_store();
+                        }
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.add_space(theme::GAP);
+                        if ui.button("📁 Open folder…").clicked() {
+                            let start = self.library.folder.clone().or_else(default_music_folder);
+                            self.picker = Some(FolderPicker::new(start));
+                        }
+                        if let Some(folder) = self.library.folder.clone() {
+                            ui.label(
+                                egui::RichText::new(short_path(&folder))
+                                    .size(theme::caption_size())
+                                    .color(theme::TEXT_WEAK),
+                            );
+                        }
+                    });
+                });
             });
-            if let Some(listing) = listing {
-                ui.add_space(4.0);
-                ui.label(egui::RichText::new(listing).weak().size(11.0));
+
+        if let Some(error) = &self.error {
+            egui::TopBottomPanel::bottom("empty-error").show(ctx, |ui| {
+                ui.colored_label(theme::WARN, error);
+            });
+        }
+
+        egui::CentralPanel::default().show(ctx, |ui| match self.store.view {
+            View::Library => {
+                if let library::Action::Play(row) = library::show(
+                    ui,
+                    &self.library.rows,
+                    self.library.folder.as_deref(),
+                    self.library.scanning,
+                    None,
+                    &mut self.textures,
+                ) {
+                    self.play_paths(std::slice::from_ref(&row.path));
+                }
             }
-            if let Some(error) = &self.error {
-                ui.add_space(6.0);
-                ui.colored_label(egui::Color32::from_rgb(220, 90, 90), error);
+            View::Youtube => {
+                let busy = self
+                    .pending
+                    .as_ref()
+                    .map(|pending| format!("listing {}…", pending.label));
+                match recents::show(
+                    ui,
+                    &mut self.url,
+                    &mut self.radio_seed,
+                    &self.store.recents,
+                    busy.as_deref(),
+                    &mut self.textures,
+                ) {
+                    recents::Action::Play(played) => {
+                        let remote = youtube::parse(&played.source).is_some();
+                        if remote {
+                            self.url = played.source.clone();
+                            self.radio_seed = false;
+                            self.submit_url();
+                        } else {
+                            self.play_paths(&[PathBuf::from(&played.source)]);
+                        }
+                    }
+                    recents::Action::Radio(played) => {
+                        if let Some(id) = &played.video_id {
+                            self.url = format!("https://www.youtube.com/watch?v={id}");
+                            self.radio_seed = true;
+                            self.submit_url();
+                        }
+                    }
+                    recents::Action::Submit(text) => {
+                        self.url = text;
+                        self.submit_url();
+                    }
+                    recents::Action::None => {}
+                }
             }
         });
-        if self.pending.is_some() {
+
+        if let Some(picker) = self.picker.as_mut() {
+            let (chosen, cancelled) = picker.show(ctx);
+            if let Some(folder) = chosen {
+                self.picker = None;
+                self.store.folder = Some(folder.clone());
+                self.save_store();
+                self.library.scanning = None;
+                self.library.receiver = None;
+                self.library.rows.clear();
+                self.library.folder = Some(folder.clone());
+                self.library.receiver = Some(scan::scan_in_background(&folder));
+                self.library.scanning = Some((0, 0));
+            } else if cancelled {
+                self.picker = None;
+            }
+        }
+
+        if self.pending.is_some() || self.library.scanning.is_some() {
             ctx.request_repaint_after(Duration::from_millis(120));
         }
     }

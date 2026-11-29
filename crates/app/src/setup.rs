@@ -254,6 +254,13 @@ impl Paths {
         self.root.join("models")
     }
 
+    /// The log a console-less GUI launch writes to, so a crash leaves evidence (ADR-018).
+    // The state-machine test mounts this module without `main`, so it cannot use it.
+    #[cfg_attr(test, allow(dead_code))]
+    pub fn log_file(&self) -> PathBuf {
+        self.root.join("flacify.log")
+    }
+
     /// Where fetched audio lands, one directory per id. Outside `cache/` on purpose: the
     /// cache scan sweeps a directory it cannot read as an entry, and a download is not one.
     // The state-machine test mounts this module without the commands, so it cannot use it.

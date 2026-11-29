@@ -16,3 +16,8 @@ path = "src/bin/fake_worker.rs"
 [dependencies]
 flacify-core.workspace = true
 thiserror.workspace = true
+
+# The worker is spawned from the GUI, which has no console; without CREATE_NO_WINDOW every
+# launch of the model flashes a console window on Windows.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_System_Threading"] }

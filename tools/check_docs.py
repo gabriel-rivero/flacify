@@ -157,12 +157,22 @@ def workspace():
 
 
 def crate_deps(member_dir, internal):
-    """External package names one crate actually depends on."""
+    """External package names one crate actually depends on.
+
+    A `[target.'cfg(windows)'.dependencies]` table is a real dependency on that platform, so
+    it counts: `windows-sys` is in the tree because `app` and `infer` name it there, and a
+    docs table that lists it must not be called wrong. Platform sections are read alongside
+    the plain ones rather than skipped.
+    """
     manifest = os.path.join(ROOT, member_dir, "Cargo.toml")
     data = tomllib.load(open(manifest, "rb"))
+    tables = [data.get(section, {}) for section in ("dependencies", "build-dependencies")]
+    for platform in data.get("target", {}).values():
+        for section in ("dependencies", "build-dependencies"):
+            tables.append(platform.get(section, {}))
     names = set()
-    for section in ("dependencies", "build-dependencies"):
-        for name, spec in data.get(section, {}).items():
+    for table in tables:
+        for name, spec in table.items():
             if name in internal:
                 continue
             names.add(spec.get("package", name) if isinstance(spec, dict) else name)
@@ -406,6 +416,21 @@ def self_test():
     # A Status line without a date is drift, and so is a missing one.
     assert check_status({os.path.join(DOCS, "a.md"): "Status: current\n"}), "an undated Status must be caught"
     assert check_status({os.path.join(DOCS, "a.md"): "Status: current, 2026-11-27.\n"}) == []
+    # A `[target.'cfg(windows)'.dependencies]` table is a dependency, not a hidden one: the
+    # docs table that lists a platform crate must compare clean. Fails on the old reader,
+    # which only looked at the two plain sections.
+    with tempfile.TemporaryDirectory() as tmp:
+        os.makedirs(os.path.join(tmp, "crates", "x"))
+        write(os.path.join(tmp, "crates", "x", "Cargo.toml"),
+              "[dependencies]\nanyhow = \"1\"\n\n"
+              "[target.'cfg(windows)'.dependencies]\nwindows-sys = \"0.61\"\n")
+        kept = ROOT
+        globals()["ROOT"] = tmp
+        try:
+            found = crate_deps(os.path.join("crates", "x"), set())
+            assert found == {"anyhow", "windows-sys"}, found
+        finally:
+            globals()["ROOT"] = kept
     print("self-test ok")
 
 

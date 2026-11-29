@@ -4,6 +4,11 @@
 //! pipeline, the buffer policy and the A/B switch are Rust. The model runs in a Python
 //! sidecar the app installs and owns (ADR-010), and [`session`] keeps that sidecar alive
 //! for the life of the app so a second file does not load it again.
+//!
+//! Built as a GUI binary on Windows so the player never opens behind a terminal (ADR-018);
+//! [`platform::attach_parent_console`] gives the CLI a console back when one launched it.
+
+#![cfg_attr(windows, windows_subsystem = "windows")]
 
 mod ab;
 mod batch;
@@ -19,6 +24,7 @@ mod frontier;
 mod limit;
 mod live;
 mod loudness;
+mod platform;
 mod player;
 mod playlist;
 mod process;
@@ -37,14 +43,89 @@ mod youtube;
 
 use anyhow::Result;
 use clap::Parser;
+use tracing_subscriber::fmt::MakeWriter;
 
 use crate::cli::{Cli, Command};
 
+/// How large the GUI log may grow before a fresh launch truncates it.
+const LOG_CAP_BYTES: u64 = 4 * 1024 * 1024;
+
+/// A writer that appends to the GUI log, chosen when no console is attached.
+///
+/// The player is a windowed binary, so a launch from Explorer has no terminal and every
+/// `tracing` event would be dropped. Writing them to `<FLACIFY_HOME>/flacify.log` is what
+/// turns "it crashed" into a file a bug report can carry. It is hand-rolled because the
+/// repo deliberately carries no `tracing-appender`.
+#[derive(Clone)]
+struct FileWriter(std::sync::Arc<std::sync::Mutex<std::fs::File>>);
+
+impl std::io::Write for FileWriter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        match self.0.lock() {
+            Ok(mut file) => file.write(buf),
+            Err(_) => Ok(buf.len()),
+        }
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        match self.0.lock() {
+            Ok(mut file) => file.flush(),
+            Err(_) => Ok(()),
+        }
+    }
+}
+
+impl<'a> MakeWriter<'a> for FileWriter {
+    type Writer = FileWriter;
+
+    fn make_writer(&'a self) -> Self::Writer {
+        self.clone()
+    }
+}
+
+/// Open the GUI log, truncating it first when it has grown past the cap. Best effort: a log
+/// that cannot be opened must not stop the player from starting.
+fn gui_log_writer() -> Option<FileWriter> {
+    let paths = setup::Paths::discover().ok()?;
+    let path = paths.log_file();
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).ok()?;
+    }
+    let oversize = std::fs::metadata(&path)
+        .map(|meta| meta.len() > LOG_CAP_BYTES)
+        .unwrap_or(false);
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(!oversize)
+        .write(true)
+        .truncate(oversize)
+        .open(&path)
+        .ok()?;
+    Some(FileWriter(std::sync::Arc::new(std::sync::Mutex::new(file))))
+}
+
 fn main() -> Result<()> {
-    tracing_subscriber::fmt()
-        .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
-        .with_target(false)
-        .init();
+    // First, before anything can print: a GUI launch has no console, and the CLI needs the
+    // launching terminal's console back (ADR-018).
+    platform::attach_parent_console();
+
+    let filter = tracing_subscriber::EnvFilter::from_default_env();
+    let to_stderr = platform::has_console()
+        || matches!(std::env::var("FLACIFY_LOG").as_deref(), Ok("stderr"));
+    match (to_stderr, gui_log_writer()) {
+        (true, _) => tracing_subscriber::fmt()
+            .with_env_filter(filter)
+            .with_target(false)
+            .init(),
+        (false, Some(writer)) => tracing_subscriber::fmt()
+            .with_env_filter(filter)
+            .with_target(false)
+            .with_ansi(false)
+            .with_writer(writer)
+            .init(),
+        // No console and nowhere to write: keep the app running rather than refuse to start.
+        (false, None) => {}
+    }
 
     match Cli::parse().command {
         None => commands::play::run_gui(),

@@ -341,6 +341,14 @@ impl Connection {
         if let Some(dir) = &config.flashsr_dir {
             command.arg("--flashsr-dir").arg(dir);
         }
+        // The app is a console-less GUI process; without this the worker's interpreter would
+        // allocate a console window of its own on every model start (ADR-018). The pipes are
+        // still the child's stdin/stdout, so nothing else changes.
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            command.creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
+        }
 
         let mut child = command.spawn().map_err(|err| {
             Error::Inference(format!(
@@ -647,8 +655,12 @@ fn drain_stderr(stderr: std::process::ChildStderr, tail: &Mutex<VecDeque<String>
 fn kill(pid: u32) {
     #[cfg(windows)]
     {
+        use std::os::windows::process::CommandExt;
         let _ = Command::new("taskkill")
             .args(["/PID", &pid.to_string(), "/F"])
+            // No console to flash: this runs from the worker watchdog, which can fire while
+            // the player is a window (ADR-018).
+            .creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW)
             .output();
     }
     #[cfg(unix)]

@@ -80,6 +80,13 @@ pub fn report_devices(paths: &Paths, devices: Result<device::DeviceList>) -> Str
         "downloads {} bytes",
         setup::dir_size(&paths.downloads_dir())
     );
+    // A GUI launch has no console, so this is where a crash left its evidence.
+    let log = paths.log_file();
+    let log_state = match std::fs::metadata(&log) {
+        Ok(meta) => format!("{} bytes", meta.len()),
+        Err(_) => "none (nothing logged from the window yet)".to_string(),
+    };
+    let _ = writeln!(text, "log      {} {log_state}", log.display());
 
     let _ = writeln!(text, "\nsteps");
     for step in setup::plan() {

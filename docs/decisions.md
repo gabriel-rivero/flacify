@@ -1,6 +1,6 @@
 # Decisions
 
-Status: current, 2026-11-28. One page per decision: context, decision, consequences.
+Status: current, 2026-11-29. One page per decision: context, decision, consequences.
 Reopen a decision by adding a superseding ADR, not by editing the old one.
 
 **ADR-009 is unresolved.** No record of what it was meant to decide exists in this repo
@@ -490,6 +490,52 @@ the model was loaded and the track was audible, and could not be clicked while i
   that has to render, the panel shows a load, the button shows a side, and the button is
   enabled as soon as the frontier reaches the playhead. The synthetic suite cannot see the
   timing; the run is recorded in [`measurements.md`](measurements.md).
+
+---
+
+## ADR-018 — A GUI-subsystem binary that takes its console back from a terminal
+
+**Status:** accepted, 2026-11-29. Introduces `crates/app/src/platform.rs` and the
+`windows_subsystem` attribute in `main.rs`.
+
+**Context:** the Windows app opened a terminal behind its window. The exe was built as a
+console-subsystem program, which a Start-menu or Explorer launch pairs with a console
+window; and every child it started (`python.exe` for the worker, `uv`/`pip`/`curl`/`tar` and
+`yt-dlp` through `process::run_streaming`, `taskkill` in the worker watchdog) either
+inherited that console or allocated its own, so the terminal returned as a flash on each
+render and each fetch. One binary serves both the player and the CLI, so the fix cannot be
+"build a second, windowed exe for the player only".
+
+**Decision:**
+
+- **The single binary is windowed on Windows.** `#![cfg_attr(windows, windows_subsystem =
+  "windows")]`, so no launch allocates a console.
+- **The CLI borrows a console when one launched it.** `platform::attach_parent_console`
+  runs first in `main`, calls `AttachConsole(ATTACH_PARENT_PROCESS)`, and reopens `CONOUT$`
+  onto stdout and stderr, so `flacify probe song.mp3` from a terminal still prints. A
+  double-click has no parent console; the attach fails and the player stays silent, which is
+  what a window wants.
+- **Children never get a console.** Every spawn is given `CREATE_NO_WINDOW` on Windows. This
+  is unconditional because none of them is interactive: all are piped.
+- **A windowed run logs to a file.** With no console, `tracing` writes to
+  `<FLACIFY_HOME>/flacify.log` (truncated past 4 MB), and `flacify diagnose` names it, so a
+  crash is not silent. `FLACIFY_LOG=stderr` forces stderr when that is wanted.
+
+**Consequences:**
+
+- The player opens with a window and nothing else, from Explorer, the Start menu, or a
+  shortcut; a fetch or a model start no longer flashes a terminal.
+- A GUI-subsystem exe does not block `cmd`, so `flacify --help` prints and the prompt
+  returns immediately instead of waiting for the process. This is the accepted cost of one
+  binary; the output is correct and complete.
+- A crash during a windowed session leaves a log file where a console would have shown the
+  panic.
+- Verified 2026-11-29 on Windows 11: the release build launched without a parent console shows
+  a window (`MainWindowTitle = flacify`) and no console; `flacify --version > out.txt` and
+  `flacify diagnose` write their output; a console-less launch creates
+  `<FLACIFY_HOME>/flacify.log`. A first cut that rebound `CONOUT$` over a redirected handle
+  produced an empty file and was fixed before shipping (see [`measurements.md`](measurements.md)).
+  Not re-run: a watched URL fetch for a `conhost.exe` child.
 
 ---
 

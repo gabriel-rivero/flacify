@@ -1039,3 +1039,35 @@ about 26 s, as the table's second row shows.
 Not verified: whether any block size above 2304 is safe for other content. The check in
 `write` covers that — a bad encode now fails loudly — but the numbers above are one track.
 
+## The windowed binary on Windows (2026-11-29)
+
+ADR-018 made the one binary a GUI-subsystem program, attached to a parent console for the CLI
+and spawning every child with `CREATE_NO_WINDOW`. Measured on the Windows 11 box
+(`gabri-pc`, the 4060 Ti machine), release build of `1.1.6` + this change. Only the "after"
+column was run; the "before" behaviour is what the v1.1.6 source does (no `windows_subsystem`
+attribute), not a re-run of the old binary.
+
+| run | observed after the change |
+|---|---|
+| launch from Explorer-class (no console parent) | process alive after 4 s with `MainWindowTitle = flacify`; no console window |
+| `flacify --version > out.txt` (stdout redirected) | file contains `flacify 1.1.6` |
+| `flacify diagnose --out diag.txt` | printed `wrote …`; the report has `log  …\flacify.log 0 bytes` |
+| GUI launch with no console | `%LOCALAPPDATA%\flacify\flacify.log` created (0 bytes on a quiet start) |
+
+The code fact behind the "no console" row is the subsystem attribute: the v1.1.6 tree has no
+`windows_subsystem`, so it is a console program by definition.
+
+The first cut rebound `CONOUT$` onto a stdout that a shell had already redirected, so
+`flacify --version > out.txt` produced an empty file while `cmd` showed nothing: the attach is
+now skipped whenever the process was given a std handle (`GetStdHandle` non-null). The row
+above is the run after that fix. `windows-sys 0.61.2` resolves in `Cargo.lock`; the
+`tools/check_docs.py` dependency check was corrected to read `[target.'cfg(windows)'…]`
+tables, with a self-test case that fails on the old reader.
+
+What this run does **not** prove: that no `conhost.exe` appears when a URL is fetched or the
+model starts (the `CREATE_NO_WINDOW` flag is there, but no fetch was watched); that the
+installer's shortcut behaves the same (same exe, shortcut not clicked); and the
+CLI-from-`cmd` case attaches the console but cannot make `cmd` wait, so the prompt returns
+before output finishes — noted in ADR-018 as the accepted cost of one binary.
+
+

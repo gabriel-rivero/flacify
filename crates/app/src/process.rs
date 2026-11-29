@@ -95,10 +95,20 @@ pub fn run_streaming(
     if cancel.is_some_and(Cancel::is_cancelled) {
         return Err(anyhow::Error::new(Cancelled));
     }
-    let mut child = std::process::Command::new(program)
+    let mut builder = std::process::Command::new(program);
+    builder
         .args(args)
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
+        .stderr(Stdio::piped());
+    // The player has no console (ADR-018) and every child is piped and non-interactive, so
+    // spawning one on Windows would otherwise flash a console window on every fetch and
+    // every setup step. `CREATE_NO_WINDOW` keeps them headless.
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        builder.creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
+    }
+    let mut child = builder
         .spawn()
         .with_context(|| format!("running {command}"))?;
     let pipe = child

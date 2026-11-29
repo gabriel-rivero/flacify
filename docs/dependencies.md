@@ -1,6 +1,6 @@
 # Dependencies
 
-Status: current, 2026-11-27. Versions are deliberately unpinned; pin them in
+Status: current, 2026-11-29. Versions are deliberately unpinned; pin them in
 `Cargo.toml` at v0.1 and let `cargo update` move them.
 
 The rule: **the shipped binary must not contain Python.** If a dependency needs a
@@ -48,6 +48,8 @@ today; a crate that is not there is not used, whatever an earlier plan said.
 | `flacenc` | app | pure-Rust FLAC encoder for the cache and `enhance --out x.flac` | young; 24-bit round-trip verified 2026-11-17, streaming append still to check |
 | `hound` | app | WAV reading in `sink_probe` and writing in `enhance`/`wav.rs` | — |
 | `lofty` | app | reads the title/artist tag the window shows | — |
+| `image` | app | decodes embedded album art and YouTube thumbnails into an egui texture | three codecs only (`jpeg`, `png`, `webp`); default features off |
+| `windows-sys` | app, infer, Windows only | `AttachConsole`/`SetStdHandle` for the CLI, `CREATE_NO_WINDOW` for every child ([ADR-018](decisions.md#adr-018--a-gui-subsystem-binary-that-takes-its-console-back-from-a-terminal)) | `cfg(windows)` only; nothing on macOS or Linux |
 | `eframe` | app | the window; `egui` itself arrives through it, not as a direct dependency | skinning is manual; no Winamp `.wsz` for free |
 | `arc-swap` | app | hands the render frontier, resident segment and status to the window without a lock | — |
 | `blake3` | app | cache keys and model checksums | — |

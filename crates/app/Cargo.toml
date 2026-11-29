@@ -29,3 +29,13 @@ serde_json.workspace = true
 arc-swap = "1.9.5"
 lofty = "0.22.2"
 realfft.workspace = true
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
+
+# Windows console control for a GUI-subsystem binary: attach to a parent terminal for the
+# CLI, and spawn every child with CREATE_NO_WINDOW so none of them opens a console.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_System_Console",
+    "Win32_System_Threading",
+] }

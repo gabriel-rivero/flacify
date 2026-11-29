@@ -1,6 +1,6 @@
 # Architecture
 
-Status: current for v1.0, checked against the code 2026-11-28. Where the ADRs described
+Status: current for v1.0, checked against the code 2026-11-29. Where the ADRs described
 a plan the code has since replaced (ADR-002's ONNX Runtime, for one), this page records
 what the code does and names the ADR that changed it; the decisions themselves are in
 [`decisions.md`](decisions.md).
@@ -28,7 +28,7 @@ identical, which is the whole point of the rewrite.
 | crate | owns | depends on |
 |---|---|---|
 | `crates/core` | windows, overlap-add, xfade, delay line, buffer policy, cutoff detector, loudness, state machine, the `Upscaler` trait and its mocks | `realfft`, `thiserror` — no I/O |
-| `crates/infer` | the `Model` trait (one window in, one out), the deterministic noise, the `Model`-driven `Upscaler`, and the Python sidecar client that serves a window | `flacify-core`, `thiserror` |
+| `crates/infer` | the `Model` trait (one window in, one out), the deterministic noise, the `Model`-driven `Upscaler`, and the Python sidecar client that serves a window | `flacify-core`, `thiserror`, and `windows-sys` on Windows (console-less worker spawn) |
 | `crates/app` (bin) | symphonia decode, `cpal` output, cache, probe, egui UI, CLI | the two above, plus the crates in [`dependencies.md`](dependencies.md) |
 
 Two traits, two boundaries, and the split is deliberate. `Upscaler` lives in `core`
@@ -341,7 +341,8 @@ what it is; this table is the map to those lines.
 | `batch.rs` | a folder rendered one file at a time |
 | `diagnose.rs` | one text file with the facts an issue needs |
 | `setup.rs` | first-run provisioning: `uv`, CPython, wheels, weights, `yt-dlp`, resumable state |
-| `process.rs` | running another program: one child, its output read as it arrives, killed on cancel |
+| `process.rs` | running another program: one child, its output read as it arrives, killed on cancel, `CREATE_NO_WINDOW` on Windows so it never flashes a console |
+| `platform.rs` | the Windows console seam: a GUI-subsystem binary that attaches to a parent terminal for the CLI (ADR-018) |
 | `youtube.rs` | a URL as a source: `yt-dlp` fetches the audio or lists a playlist, then the pipeline gets a file |
 | `playlist.rs` | the queue: folder, `.m3u`/`.m3u8`/`.pls` and yt-dlp listings as entries, one cursor |
 | `first_run.rs` | provisioning from inside the window |
@@ -507,7 +508,9 @@ version must not audibly breathe against the original when toggled.
 ## UI
 
 One window, `egui`, custom-painted to look like a compact player rather than a
-desktop form.
+desktop form. On Windows the binary is built as a GUI-subsystem program so the player never
+opens behind a terminal; `platform.rs` borrows the launching terminal's console back when a
+CLI subcommand is run from one ([ADR-018](decisions.md#adr-018--a-gui-subsystem-binary-that-takes-its-console-back-from-a-terminal)).
 
 - **Spectrum**: 2048-point STFT, log frequency, 20 Hz–24 kHz, with the region above
   the detected cutoff shaded. Watching the top octave fill in is the demo.

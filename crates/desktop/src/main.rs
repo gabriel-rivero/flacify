@@ -306,18 +306,35 @@ fn open_local(app: State<Shared>, paths: Vec<String>, index: usize) -> Result<()
         })
 }
 
+/// A pasted URL: list it and fetch its audio before touching the shared state.
+///
+/// Both steps can take tens of seconds (a yt-dlp listing, then a download), so they run
+/// outside the lock and on a blocking thread. Holding the lock across them would freeze
+/// the transport and the state timer for the whole fetch.
 #[tauri::command]
-fn open_url(app: State<Shared>, url: String) -> Result<(), String> {
-    let mut app = app
+async fn open_url(app: State<'_, Shared>, url: String) -> Result<(), String> {
+    let downloads = {
+        let app = app
+            .lock()
+            .map_err(|_| "the app lock is poisoned".to_string())?;
+        app.paths.downloads_dir()
+    };
+    let fetcher = app.clone();
+    let (queue, resolved) = tauri::async_runtime::spawn_blocking(move || {
+        let queue = Queue::from_url(&url, &downloads, false, false)?;
+        let entry = queue
+            .current()
+            .ok_or_else(|| anyhow::anyhow!("that URL named no track"))?;
+        let resolved = flacify::playlist::resolve(entry, &downloads, None)?;
+        Ok::<_, anyhow::Error>((queue, resolved))
+    })
+    .await
+    .map_err(|error| error.to_string())?
+    .map_err(|error| format!("{error:#}"))?;
+
+    let mut app = fetcher
         .lock()
         .map_err(|_| "the app lock is poisoned".to_string())?;
-    let queue = Queue::from_url(&url, &app.paths.downloads_dir(), false, false)
-        .map_err(|error| format!("{error:#}"))?;
-    let entry = queue
-        .current()
-        .ok_or_else(|| "that URL named no track".to_string())?;
-    let resolved = flacify::playlist::resolve(entry, &app.paths.downloads_dir(), None)
-        .map_err(|error| format!("{error:#}"))?;
     app.queue = Some(queue);
     app.adopt(&resolved.path)
         .map_err(|error| format!("{error:#}"))

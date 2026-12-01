@@ -1,18 +1,11 @@
 //! Integration tests for the `decode` module, written against real audio files on disk.
-//!
-//! `decode` and `flac` live in the binary, so the modules are mounted here by path; this
-//! keeps the tests runnable without changing `main.rs`.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use hound::{SampleFormat, WavSpec, WavWriter};
 
-#[path = "../src/decode.rs"]
-mod decode;
-#[allow(dead_code)] // only the FLAC writer is used here
-#[path = "../src/flac.rs"]
-mod flac;
+use flacify::{decode, flac};
 
 static NEXT_FILE: AtomicU32 = AtomicU32::new(0);
 
@@ -236,6 +229,19 @@ fn given_a_wav_without_tags_when_asked_then_it_reports_none_rather_than_failing(
     let tags = decode::tags(file.path());
     assert!(tags.title.is_none());
     assert!(tags.artist.is_none());
+}
+
+#[test]
+fn given_a_file_without_pictures_when_tagged_then_the_optional_fields_are_none() {
+    let file = TempWav::write("plain", 48_000, 2, 480, |frame, _| {
+        (frame as f32 * 0.01).sin() * 0.1
+    });
+    let tags = decode::tags(file.path());
+    assert!(tags.album.is_none());
+    assert!(tags.year.is_none());
+    assert!(tags.track_no.is_none());
+    assert!(tags.picture.is_none());
+    assert!(tags.duration_secs.is_some(), "a wave states its length");
 }
 
 #[test]

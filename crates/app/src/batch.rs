@@ -108,7 +108,7 @@ impl PlannedFile {
 
 /// A path the plan could not process: a folder it could not read, or a file it could not
 /// hash. The runner reports these as failures and renders the rest.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Problem {
     pub path: PathBuf,
     pub error: String,
@@ -217,6 +217,14 @@ pub(crate) fn audio_files(dir: &Path) -> Vec<PathBuf> {
     walk(dir, &mut paths, &mut problems);
     paths.sort();
     paths
+}
+
+/// The audio files under `dir` and the subfolders that could not be read.
+///
+/// The library needs both: the files become rows, and a folder it could not open becomes
+/// something the window can report rather than a silently shorter list.
+pub fn walk_audio(dir: &Path, paths: &mut Vec<PathBuf>, problems: &mut Vec<Problem>) {
+    walk(dir, paths, problems);
 }
 
 /// Collect the audio files under `dir`, unordered: the caller sorts.

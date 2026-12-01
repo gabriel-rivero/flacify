@@ -335,6 +335,8 @@ surface lives in the library, so a second front end can call `Session`, `AudioEn
 | `segments.rs` | segmented playback: the callback reads decoded FLAC segments, not a track |
 | `source.rs` | the source tier: one sequential pass writes 48 kHz stereo FLAC segments |
 | `cache.rs` | the render cache: keys, manifests, eviction, claims |
+| `config.rs` | the settings file: the library folder, the volume, the window size |
+| `library.rs` | the local index: a folder walked into tagged rows, rescanned by mtime |
 | `frontier.rs` | the render frontier: audio that exists, published one second at a time |
 | `render_status.rs` | what the background render is doing, in a form the window reads |
 | `live.rs` | bounded-memory playback: a feed in, the A/B mix out |

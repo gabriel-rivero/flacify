@@ -1,22 +1,14 @@
 //! Round-trip tests for the FLAC writer, written against real files on disk.
-//!
-//! `flac` and `decode` live in the binary, so the modules are mounted here by path, as
-//! `decode`'s own tests are.
 
 use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 
+use flacify::{decode, flac};
 use symphonia::core::formats::FormatOptions;
 use symphonia::core::io::MediaSourceStream;
 use symphonia::core::meta::MetadataOptions;
 use symphonia::core::probe::Hint;
-
-#[allow(dead_code)] // only the decoder entry point is used here
-#[path = "../src/decode.rs"]
-mod decode;
-#[path = "../src/flac.rs"]
-mod flac;
 
 static NEXT_FILE: AtomicU32 = AtomicU32::new(0);
 

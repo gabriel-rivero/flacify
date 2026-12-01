@@ -246,19 +246,27 @@ fn chunk_from(decoded: AudioBufferRef<'_>) -> Chunk {
 
 /// What the file says about itself, if anything. Cosmetic only: a missing tag is not
 /// an error, and a file with none still plays.
-#[derive(Default, Clone)]
+#[derive(Debug, Default, Clone)]
 pub struct Tags {
     pub title: Option<String>,
     pub artist: Option<String>,
+    pub album: Option<String>,
+    pub year: Option<u32>,
+    pub track_no: Option<u32>,
+    /// Duration in seconds from the container, when it states one.
+    pub duration_secs: Option<f64>,
+    /// The first embedded picture, undecoded.
+    pub picture: Option<Vec<u8>>,
 }
 
 pub fn tags(path: &Path) -> Tags {
-    use lofty::file::TaggedFileExt;
+    use lofty::file::{AudioFile, TaggedFileExt};
     use lofty::tag::Accessor;
 
     let Ok(file) = lofty::read_from_path(path) else {
         return Tags::default();
     };
+    let seconds = file.properties().duration().as_secs_f64();
     let tag = file.primary_tag().or_else(|| file.first_tag());
     let clean = |value: Option<std::borrow::Cow<'_, str>>| {
         value
@@ -268,6 +276,13 @@ pub fn tags(path: &Path) -> Tags {
     Tags {
         title: tag.and_then(|tag| clean(tag.title())),
         artist: tag.and_then(|tag| clean(tag.artist())),
+        album: tag.and_then(|tag| clean(tag.album())),
+        year: tag.and_then(Accessor::year),
+        track_no: tag.and_then(Accessor::track),
+        duration_secs: (seconds > 0.0).then_some(seconds),
+        picture: tag
+            .and_then(|tag| tag.pictures().first())
+            .map(|picture| picture.data().to_vec()),
     }
 }
 

@@ -164,12 +164,16 @@ fn short_hash(text: &str) -> String {
 /// Marks the one stdout line shape `enumerate` reads, the same trick `fetch` uses.
 const LIST_SENTINEL: &str = "FLACIFY-LIST";
 
-/// One track a playlist URL named, before any audio is fetched.
+/// One track a listing named, before any audio is fetched.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Listed {
     pub request: Request,
     pub title: Option<String>,
     pub artist: Option<String>,
+    /// Seconds, when the listing states one.
+    pub duration_secs: Option<f64>,
+    /// The thumbnail address, rendered by the window directly: nothing downloads it here.
+    pub thumbnail: Option<String>,
 }
 
 /// Whether a URL names a playlist rather than one video.
@@ -219,8 +223,10 @@ pub fn enumerate(url: &str, cancel: Option<&Cancel>) -> Result<Vec<Listed>> {
         "yt-dlp is not installed, and it is what lists a playlist. Install it with `brew \
          install yt-dlp`, `pipx install yt-dlp` or `pip install yt-dlp`, then try again.",
     )?;
-    let fields =
-        format!("{LIST_SENTINEL}\t%(id)s\t%(webpage_url,url)s\t%(title)s\t%(uploader,channel)s");
+    let fields = format!(
+        "{LIST_SENTINEL}\t%(id)s\t%(webpage_url,url)s\t%(title)s\t%(uploader,channel)s\t\
+         %(duration)s\t%(thumbnail)s"
+    );
     let args = [
         "--flat-playlist",
         "--no-warnings",
@@ -239,11 +245,13 @@ pub fn enumerate(url: &str, cancel: Option<&Cancel>) -> Result<Vec<Listed>> {
             continue;
         };
         let rest = rest.trim_start_matches('\t');
-        let mut parts = rest.splitn(4, '\t');
+        let mut parts = rest.splitn(6, '\t');
         let id = parts.next().unwrap_or("").trim();
         let webpage = parts.next().unwrap_or("").trim();
         let title = clean(parts.next());
         let artist = clean(parts.next());
+        let duration_secs = parts.next().and_then(seconds);
+        let thumbnail = clean(parts.next()).filter(|url| has_scheme(url));
         let request = if has_scheme(webpage) {
             let video_id =
                 video_id_of(webpage).unwrap_or_else(|| format!("url-{}", short_hash(webpage)));
@@ -264,11 +272,46 @@ pub fn enumerate(url: &str, cancel: Option<&Cancel>) -> Result<Vec<Listed>> {
                 request,
                 title,
                 artist,
+                duration_secs,
+                thumbnail,
             });
         }
     }
     anyhow::ensure!(!listed.is_empty(), "yt-dlp listed no tracks for {url}");
     Ok(listed)
+}
+
+/// A duration yt-dlp printed, which is `NA` when it does not know one.
+fn seconds(text: &str) -> Option<f64> {
+    let value: f64 = text.trim().parse().ok()?;
+    (value > 0.0).then_some(value)
+}
+
+/// The listing a search query names, as the `ytsearch` pseudo-URL yt-dlp understands.
+///
+/// A query is not a URL, so it never reaches [`parse`]; this is the one place a bare
+/// string becomes something yt-dlp fetches.
+pub fn search_url(query: &str, count: usize) -> String {
+    format!("ytsearch{}:{}", count.max(1), query.trim())
+}
+
+/// Search YouTube for `query` through yt-dlp, metadata only.
+pub fn search(query: &str, count: usize) -> Result<Vec<Listed>> {
+    let query = query.trim();
+    anyhow::ensure!(!query.is_empty(), "a search needs a query");
+    enumerate(&search_url(query, count), None)
+}
+
+/// A YouTube browse surface, by name, for the app's home row.
+///
+/// These are the pages a logged-out browser sees, so no account or API key is involved.
+pub const BROWSE_TRENDING: &str =
+    "https://www.youtube.com/feed/trending?bp=4gINGgt5dG1hX2NoYXJ0cw%3D%3D";
+pub const BROWSE_MUSIC: &str = "https://music.youtube.com/";
+
+/// List one browse surface. Each name is a URL the caller already trusts, not input.
+pub fn browse(url: &str) -> Result<Vec<Listed>> {
+    enumerate(url, None)
 }
 
 fn has_scheme(text: &str) -> bool {
@@ -1070,6 +1113,33 @@ printf '%s\t%s\t%s\t%s\n' "FLACIFY-FETCH" "{wav}" "Some Title" "Some Artist"
             std::fs::set_permissions(&script, permissions).expect("chmod");
         }
         script
+    }
+
+    #[test]
+    fn given_a_query_when_searched_then_it_becomes_the_ytsearch_pseudo_url() {
+        assert_eq!(
+            search_url("  boards of canada  ", 10),
+            "ytsearch10:boards of canada"
+        );
+    }
+
+    #[test]
+    fn given_a_count_of_zero_when_searched_then_at_least_one_result_is_asked_for() {
+        assert_eq!(search_url("a", 0), "ytsearch1:a");
+    }
+
+    #[test]
+    fn given_a_blank_query_when_searched_then_it_is_an_error_before_yt_dlp_is_spawned() {
+        let error = search("   ", 5).expect_err("a blank query must not spawn");
+        assert!(format!("{error:#}").contains("needs a query"));
+    }
+
+    #[test]
+    fn given_a_duration_field_when_read_then_na_and_zero_are_absent() {
+        assert_eq!(seconds(" 213.5 "), Some(213.5));
+        assert_eq!(seconds("NA"), None);
+        assert_eq!(seconds("0"), None);
+        assert_eq!(seconds(""), None);
     }
 
     /// A real one-second silent WAV, so a fetch's output is something the decoder accepts.

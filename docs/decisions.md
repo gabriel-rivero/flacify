@@ -103,7 +103,7 @@ torch drifts.
 
 ## ADR-005 — `egui` for the UI
 
-**Status:** proposed
+**Status:** superseded by ADR-018, 2026-12-01. Kept for the reasoning that chose it.
 **Context:** The look is a compact Winamp-style player with a spectrum analyser.
 Options: `egui` (immediate mode, custom-painted, single binary), `iced` (retained,
 nicer for complex apps), Tauri (web UI, best aesthetics, webview dependency).
@@ -358,7 +358,8 @@ right for a missing cache segment and wrong for live audio, where silence is a g
 
 ## ADR-015 — Playlists are a session queue, not a library
 
-**Status:** accepted, 2026-11-27. Supersedes the "no playlist" scope note in the UI section
+**Status:** superseded by ADR-019, 2026-12-01, for the library and persistence questions.
+The queue itself stands. Supersedes the "no playlist" scope note in the UI section
 of [`architecture.md`](architecture.md) and the roadmap; it narrows that note rather than
 reopening it.
 
@@ -503,3 +504,65 @@ the model was loaded and the track was audible, and could not be clicked while i
 2. **Where the toggle lives in the prototype.** With the sidecar at RTF 0.54 a 3-minute
    track renders in ~95 s, so the toggle can be file-based (render, then A/B between two
    decoded buffers) before the streaming queue exists (ADR-001's v0.4).
+
+## ADR-018 — Tauri replaces egui for the app shell
+
+**Status:** accepted, 2026-12-01. Supersedes ADR-005.
+
+**Context:** ADR-005 chose `egui` for one window with a spectrum and a waveform. A
+library-shaped player (sidebar, browsable Local and YouTube, a persistent transport, a
+track list with artwork) is a different amount of chrome, and `egui` makes every row,
+hover state and grid cell hand-painted code. The engine did not change: decode, the
+mixer, the cache and the A/B switch are the same Rust either way.
+
+**Decision:**
+- The app is **Tauri 2** with a Svelte 5 front end. `crates/app` becomes a library the
+  shell links, so there is one engine and two front ends (the `egui` CLI window and the
+  app) rather than two audio implementations.
+- The engine modules that know nothing about a window move into `lib.rs`. The `egui`
+  window, the CLI and `first_run` stay in the binary.
+- The webview is the platform's own: WKWebView on macOS, WebView2 on Windows,
+  WebKitGTK on Linux. Nothing is bundled.
+
+**Consequences:**
+- Three real costs, accepted deliberately:
+  - **Memory.** A webview costs roughly 90 MB over a native window (Tauri's own issue
+    tracker measured this across platforms). "Cheap to start, cheap to leave" is weaker
+    than it was.
+  - **Linux.** `webkit2gtk-4.1` and `libgtk-3-0` become build and runtime dependencies,
+    and the build must target an old enough glibc to run on the oldest supported distro.
+  - **A JS toolchain.** `npm` and a lockfile now sit between a change and a running app.
+- "The binary is the app" stops being true: the shell links the platform webview, so the
+  shipped `.app`/`.exe`/`.deb` is no longer self-contained in the way it was.
+- What is gained: the spectrum and waveform become canvas draws over numbers the engine
+  already produces, and a track list is a `{#each}` instead of a painter.
+- The version series of `tauri` and `@tauri-apps/api` must be aligned, or the bundler
+  refuses to build. That is a new failure mode the `egui` build did not have.
+
+## ADR-019 — A library is allowed, and the queue is still not a media manager
+
+**Status:** accepted, 2026-12-01. Supersedes ADR-015.
+
+**Context:** ADR-015 refused a library scan and any persistence, on the grounds that a
+session queue was enough to listen through and that a library is how a good enhancer
+becomes a mediocre music player. `docs/risks.md` R18 named "a library appears in the
+design" as the tripwire for exactly that. The tripwire fired: the product now opens into
+a browsable library, and a player that forgets its folder every launch is not one.
+
+**Decision:**
+- A **local index** is allowed: one configured folder, walked into tagged rows, cached
+  at `library/index.json` and rescanned by mtime and size.
+- **Settings persist** in `config.json`: the folder, the last track, the volume, the
+  window size.
+- Still refused, unchanged from ADR-015: named playlists, favourites, play history,
+  accounts, sync, and any cloud catalogue.
+- YouTube discovery is **yt-dlp against public pages**, not the Data API: no key, no
+  OAuth, no account, and the same single-process-tree property the rest of the app has.
+
+**Consequences:**
+- The bound is now "one folder, no curation". If named playlists or favourites appear,
+  that is a second tripwire and it should be argued as a new ADR, not slipped in.
+- The index is a cache, never a source of truth: deleting it is always safe, and a
+  version bump discards it rather than migrating.
+- `lofty` now reads album, year, track number, duration and embedded art, because a list
+  with only title and artist is not a library.

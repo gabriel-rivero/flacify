@@ -1,6 +1,7 @@
 [Desktop Entry]
 Name=flacify
 Comment=Reconstruct the high frequencies lossy audio threw away
+Icon=flacify
 Exec=flacify play %f
 Type=Application
 Categories=AudioVideo;Audio;Player;

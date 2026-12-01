@@ -3,10 +3,13 @@
 A desktop player that reconstructs the high frequencies an MP3 threw away, and lets
 you hear the difference on a single keystroke.
 
-Status: **1.1.6**, playable on macOS, Linux and Windows. `flacify setup` installs the
-Python sidecar and the model, `flacify enhance` renders a file, `flacify play` opens a
-window with an instant A/B switch, and `flacify play --live` renders a file while it plays
-from bounded memory. `flacify sink` does the same for system audio on macOS. The Rust side
+Status: **1.1.6**, playable on macOS, Linux and Windows. The app opens into a library:
+point it at the folder your music lives in, and it lists the tracks with their tags and
+artwork, searches them beside YouTube results, and keeps the A/B switch in the transport
+bar. `flacify setup` installs the Python sidecar and the model, and the CLI still renders
+(`flacify enhance`), plays a file (`flacify play`), renders while playing from bounded
+memory (`flacify play --live`), and captures system audio on macOS (`flacify sink`). The
+Rust side
 owns decode, analysis, the windowing pipeline, the seed schedule and the mixer; the model
 runs in a Python process the app installs and owns (ADR-010), because ONNX Runtime measured
 30 to 60x slower than PyTorch on the same Apple Silicon (ADR-002). The working reference
@@ -146,10 +149,11 @@ See [`docs/vision.md`](docs/vision.md).
 | [`docs/vision.md`](docs/vision.md) | who this is for, what we claim, what we refuse to claim |
 | [`docs/roadmap.md`](docs/roadmap.md) | releases v0.0 → v1.0, exit criteria, the MVP cut |
 | [`docs/architecture.md`](docs/architecture.md) | crates, modules, stages, threads, buffer math, A/B alignment, cache |
+| [`docs/ui.md`](docs/ui.md) | the app window: its three regions, the bridge to the engine, and the rules it inherits |
 | [`docs/dependencies.md`](docs/dependencies.md) | crates in the tree and considered, model runtime, artifacts, licences |
 | [`docs/risks.md`](docs/risks.md) | risk register, kill criteria |
 | [`docs/backlog.md`](docs/backlog.md) | epics and issue drafts, in build order |
-| [`docs/decisions.md`](docs/decisions.md) | ADR-001 … ADR-017 with status and outcomes |
+| [`docs/decisions.md`](docs/decisions.md) | ADR-001 … ADR-019 with status and outcomes |
 | [`docs/measurements.md`](docs/measurements.md) | every number, with the machine and the date behind it |
 | [`docs/release-1.0.md`](docs/release-1.0.md) | the release checklist, and the evidence that closes each line |
 

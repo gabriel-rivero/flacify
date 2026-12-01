@@ -48,7 +48,11 @@ today; a crate that is not there is not used, whatever an earlier plan said.
 | `flacenc` | app | pure-Rust FLAC encoder for the cache and `enhance --out x.flac` | young; 24-bit round-trip verified 2026-11-17, streaming append still to check |
 | `hound` | app | WAV reading in `sink_probe` and writing in `enhance`/`wav.rs` | — |
 | `lofty` | app | reads the title/artist tag the window shows | — |
-| `eframe` | app | the window; `egui` itself arrives through it, not as a direct dependency | skinning is manual; no Winamp `.wsz` for free |
+| `eframe` | app | the `egui` window, still built for the CLI surface; `egui` arrives through it | skinning is manual; no Winamp `.wsz` for free |
+| `tauri` | desktop | the app shell's window, IPC and bundler; the webview is the platform's own | two version series to keep aligned: the crate and `@tauri-apps/api` must match |
+| `tauri-build` | desktop | generates the context the `tauri!` macros need at build time | must not drift from `tauri` |
+| `tauri-plugin-dialog` | desktop | the folder picker the first run needs | the JS package and the crate version-check each other at build time |
+| `flacify` | desktop | the engine crate, as a library | the desktop crate owns no audio code |
 | `arc-swap` | app | hands the render frontier, resident segment and status to the window without a lock | — |
 | `blake3` | app | cache keys and model checksums | — |
 | `realfft` | core, app | FFT for the cutoff detector, spectrogram, loudness | — |
@@ -88,7 +92,6 @@ developer conveniences, not build requirements.
 |---|---|
 | `rodio` | it owns the player and the device; we need our own queue and clock |
 | `tokio` | nothing here needs an async runtime; every long job is a child process. It reaches `Cargo.lock` only as `wasm-bindgen-futures`' dependency under `cpal`/`eframe`/`winit`, which builds for wasm only, not for the shipped targets |
-| `tauri` | a webview and a JS toolchain for one window, and it breaks "the binary is the app" |
 | `candle` / `burn` (for now) | reimplementing the graph and the vocoder is more work than exporting it; revisit if the runtime endgame in [`decisions.md`](decisions.md) moves |
 | any `libmpg123` / `ffmpeg` sys dependency | the first-run story stays trivial if decode is pure Rust |
 | a Rust inference runtime | the graph is run by `tools/worker.py` under the app's Python sidecar (ADR-010), so no ONNX, CUDA or Metal binding is linked |

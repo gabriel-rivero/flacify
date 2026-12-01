@@ -1,0 +1,273 @@
+<script lang="ts">
+  import { onMount } from "svelte";
+  import { invoke } from "@tauri-apps/api/core";
+  import { listen } from "@tauri-apps/api/event";
+  import { open as pickFolder } from "@tauri-apps/plugin-dialog";
+  import type { ConfigView, PlayerState, Remote, Scan, Track } from "./types";
+  import { clock } from "./types";
+  import Sidebar from "./Sidebar.svelte";
+  import LocalView from "./LocalView.svelte";
+  import BrowseView from "./BrowseView.svelte";
+  import Transport from "./Transport.svelte";
+
+  type View = "local" | "youtube" | "now";
+
+  let view: View = $state("local");
+  let folder: string | null = $state(null);
+  let tracks: Track[] = $state([]);
+  let problems: string[] = $state([]);
+  let remote: Remote[] = $state([]);
+  let query: string = $state("");
+  let busy: string | null = $state(null);
+  let notice: string | null = $state(null);
+  let state: PlayerState = $state({
+    title: null,
+    artist: null,
+    position_secs: 0,
+    duration_secs: 0,
+    playing: false,
+    enhanced: false,
+    has_enhanced: false,
+    blocked: null,
+    error: null,
+  });
+
+  const empty = (): PlayerState => ({
+    title: null,
+    artist: null,
+    position_secs: 0,
+    duration_secs: 0,
+    playing: false,
+    enhanced: false,
+    has_enhanced: false,
+    blocked: null,
+    error: null,
+  });
+
+  async function loadConfig() {
+    try {
+      const config = await invoke<ConfigView>("get_config");
+      folder = config.music_folder;
+      if (folder) await rescan();
+    } catch (error) {
+      notice = `settings: ${String(error)}`;
+    }
+  }
+
+  async function rescan() {
+    try {
+      const scan = await invoke<Scan>("scan_library");
+      apply(scan);
+    } catch (error) {
+      notice = String(error);
+    }
+  }
+
+  function apply(scan: Scan) {
+    tracks = scan.tracks;
+    problems = scan.problems;
+    folder = scan.root;
+  }
+
+  async function chooseFolder() {
+    const picked = await pickFolder({ directory: true, multiple: false });
+    if (typeof picked !== "string") return;
+    busy = "scanning";
+    try {
+      const scan = await invoke<Scan>("set_music_folder", { folder: picked });
+      apply(scan);
+      view = "local";
+      notice = null;
+    } catch (error) {
+      notice = String(error);
+    } finally {
+      busy = null;
+    }
+  }
+
+  async function playTrack(index: number) {
+    try {
+      await invoke("open_local", {
+        paths: tracks.map((track) => track.path),
+        index,
+      });
+      view = "now";
+    } catch (error) {
+      notice = String(error);
+    }
+  }
+
+  async function playRemote(item: Remote) {
+    busy = `fetching ${item.title}`;
+    try {
+      await invoke("open_url", { url: item.url });
+      view = "now";
+      notice = null;
+    } catch (error) {
+      notice = String(error);
+    } finally {
+      busy = null;
+    }
+  }
+
+  async function runSearch() {
+    const text = query.trim();
+    if (!text) return;
+    busy = "searching";
+    try {
+      remote = await invoke<Remote[]>("search", { query: text });
+      view = "youtube";
+      notice = null;
+    } catch (error) {
+      notice = String(error);
+    } finally {
+      busy = null;
+    }
+  }
+
+  async function loadHome() {
+    busy = "loading";
+    try {
+      remote = await invoke<Remote[]>("youtube_home");
+      notice = null;
+    } catch (error) {
+      notice = String(error);
+    } finally {
+      busy = null;
+    }
+  }
+
+  async function control(command: "play" | "pause") {
+    try {
+      await invoke(command);
+    } catch (error) {
+      notice = String(error);
+    }
+  }
+
+  async function setEnhanced(value: boolean) {
+    try {
+      await invoke("toggle", { enabled: value });
+    } catch (error) {
+      notice = String(error);
+    }
+  }
+
+  async function seek(seconds: number) {
+    try {
+      await invoke("seek", { seconds });
+    } catch (error) {
+      notice = String(error);
+    }
+  }
+
+  onMount(() => {
+    void loadConfig();
+    let stop: (() => void) | undefined;
+    void listen<PlayerState>("state", (event) => {
+      state = { ...empty(), ...event.payload };
+    }).then((unlisten) => {
+      stop = unlisten;
+    });
+    return () => stop?.();
+  });
+</script>
+
+<div class="shell">
+  <Sidebar
+    {view}
+    {folder}
+    trackCount={tracks.length}
+    onNavigate={(next) => (view = next)}
+    onChooseFolder={chooseFolder}
+  />
+
+  <main>
+    <header>
+      <input
+        type="search"
+        placeholder="Search your library and YouTube"
+        bind:value={query}
+        onkeydown={(event) => {
+          if (event.key === "Enter") void runSearch();
+        }}
+      />
+      {#if busy}
+        <span class="weak">{busy}</span>
+      {/if}
+    </header>
+
+    {#if notice}
+      <p class="notice">{notice}</p>
+    {/if}
+
+    {#if view === "local"}
+      <LocalView {tracks} {problems} {folder} onPlay={playTrack} onChooseFolder={chooseFolder} />
+    {:else if view === "youtube"}
+      <BrowseView items={remote} onPlay={playRemote} onHome={loadHome} />
+    {:else}
+      <section class="now">
+        <h1>{state.title ?? "Nothing playing"}</h1>
+        <p class="weak">{state.artist ?? ""}</p>
+        {#if state.blocked}
+          <p class="weak">{state.blocked}</p>
+        {/if}
+      </section>
+    {/if}
+  </main>
+
+  <Transport {state} onPlay={() => control("play")} onPause={() => control("pause")} onSeek={seek} onEnhanced={setEnhanced} />
+</div>
+
+<style>
+  .shell {
+    display: grid;
+    grid-template-columns: 220px 1fr;
+    grid-template-rows: 1fr 84px;
+    grid-template-areas:
+      "side main"
+      "transport transport";
+    height: 100%;
+  }
+
+  main {
+    grid-area: main;
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    padding: 16px 20px;
+    gap: 12px;
+    overflow: hidden;
+  }
+
+  header {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+  }
+
+  header input {
+    flex: 1;
+    max-width: 520px;
+  }
+
+  .notice {
+    margin: 0;
+    color: var(--amber);
+    font-size: 13px;
+  }
+
+  .now {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    flex: 1;
+    gap: 4px;
+  }
+
+  .now h1 {
+    font-size: 26px;
+    margin: 0;
+  }
+</style>

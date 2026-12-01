@@ -29,7 +29,8 @@ identical, which is the whole point of the rewrite.
 |---|---|---|
 | `crates/core` | windows, overlap-add, xfade, delay line, buffer policy, cutoff detector, loudness, state machine, the `Upscaler` trait and its mocks | `realfft`, `thiserror` — no I/O |
 | `crates/infer` | the `Model` trait (one window in, one out), the deterministic noise, the `Model`-driven `Upscaler`, and the Python sidecar client that serves a window | `flacify-core`, `thiserror` |
-| `crates/app` (bin) | symphonia decode, `cpal` output, cache, probe, egui UI, CLI | the two above, plus the crates in [`dependencies.md`](dependencies.md) |
+| `crates/app` (lib + bin) | the engine: symphonia decode, `cpal` output, cache, probe, the queue, the A/B mixer. The `egui` window and the CLI are binary-only | the two above, plus the crates in [`dependencies.md`](dependencies.md) |
+| `crates/desktop` (bin) | the app shell: a webview library and queue over the engine, with the A/B switch in the transport bar | `flacify`, `tauri`, `tauri-build`, `tauri-plugin-dialog`, `serde`, `serde_json`, `anyhow`, `tracing`, `tracing-subscriber` |
 
 Two traits, two boundaries, and the split is deliberate. `Upscaler` lives in `core`
 because the pipeline's own tests need mock implementations and must run with no model;

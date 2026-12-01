@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#1b2029"/>
+      <stop offset="1" stop-color="#0b0d11"/>
+    </linearGradient>
+    <linearGradient id="band" x1="0" y1="1" x2="0" y2="0">
+      <stop offset="0" stop-color="#2a8f83"/>
+      <stop offset="1" stop-color="#5fe6cd"/>
+    </linearGradient>
+  </defs>
+
+  <rect x="0" y="0" width="1024" height="1024" rx="228" fill="url(#bg)"/>
+  <rect x="16" y="16" width="992" height="992" rx="214" fill="none" stroke="#2b3340" stroke-width="4"/>
+
+  <!-- Low band: steady, the part every lossy file kept. -->
+  <g fill="#3a424f">
+    <rect x="188" y="620" width="72" height="132" rx="18"/>
+    <rect x="300" y="560" width="72" height="252" rx="18"/>
+    <rect x="412" y="588" width="72" height="196" rx="18"/>
+  </g>
+
+  <!-- High band: the part the model reconstructs, brighter as it climbs. -->
+  <g fill="url(#band)">
+    <rect x="524" y="512" width="72" height="348" rx="18"/>
+    <rect x="636" y="420" width="72" height="532" rx="18"/>
+    <rect x="748" y="300" width="72" height="760" rx="18"/>
+  </g>
+
+  <!-- The frontier: where generated audio starts. -->
+  <rect x="492" y="236" width="6" height="688" rx="3" fill="#8ff3e2" opacity="0.55"/>
+</svg>

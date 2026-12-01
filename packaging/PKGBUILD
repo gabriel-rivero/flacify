@@ -29,6 +29,9 @@ depends=(
   'libxkbcommon'
   'wayland'
   'fontconfig'
+  'webkit2gtk-4.1'
+  'gtk3'
+  'libayatana-appindicator'
 )
 provides=('flacify')
 conflicts=('flacify')
@@ -40,4 +43,6 @@ package() {
   install -Dm755 "$srcdir/flacify" "$pkgdir/usr/bin/flacify"
   install -Dm644 "$srcdir/flacify.desktop" "$pkgdir/usr/share/applications/flacify.desktop"
   install -Dm644 "$srcdir/LICENSE" "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+  install -Dm644 "$srcdir/app-icon.png" \
+    "$pkgdir/usr/share/icons/hicolor/1024x1024/apps/flacify.png"
 }

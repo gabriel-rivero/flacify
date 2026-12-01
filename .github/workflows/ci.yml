@@ -30,7 +30,8 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             libasound2-dev libgl1-mesa-dev libx11-dev libxcursor-dev \
-            libxrandr-dev libxi-dev libxinerama-dev libxkbcommon-dev libwayland-dev
+            libxrandr-dev libxi-dev libxinerama-dev libxkbcommon-dev libwayland-dev \
+            libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev
 
       # The DSP fixtures are generated, not committed (tools/fixtures/out is
       # gitignored), so the comparison test needs the generator to run first. It is

@@ -1039,3 +1039,31 @@ about 26 s, as the table's second row shows.
 Not verified: whether any block size above 2304 is safe for other content. The check in
 `write` covers that — a bad encode now fails loudly — but the numbers above are one track.
 
+
+## The app shell: cold start and resident memory (2026-12-01)
+
+Machine M1. The app is the Tauri window from ADR-018; the number it replaces is the
+`egui` one. Each figure is from one launch of the packaged
+`target/release/bundle/macos/flacify.app` with `FLACIFY_HOME` pointing at a scratch home,
+no track playing, the Local view rendered with two tracks.
+
+| what | how | value |
+|---|---|---|
+| cold start to a window on screen | launch the bundle, poll `CGWindowListCopyWindowInfo` for a flacify window at 1100×720 | **1.23 s** |
+| app process, idle | `ps -o rss=` on `flacify-desktop` | **98.9 MB** |
+| WebKit GPU helper | `ps -Ao rss=` on `com.apple.WebKit.GPU` | 23.1 MB |
+| WebKit content helper | `com.apple.WebKit.WebContent` | 36.6 MB |
+| WebKit networking helper | `com.apple.WebKit.Networking` | 8.4 MB |
+| **total resident, app plus webview** | the five rows summed | **167.1 MB** |
+
+The webview is 68.2 MB of that, which is the cost ADR-018 accepted. The three helpers are
+reparented to `launchd`, so they are attributed by matching their start time to the app's;
+`ps` cannot show the ownership directly without `sudo`. The `egui` window was not
+re-measured in this run, so no before/after figure is claimed here.
+
+What the same launch proved about behaviour: the library index wrote
+`library/index.json` for the configured folder with title, artist, album, year, track
+number and duration read from both a FLAC and an MP3; a full-band WAV played with zero
+underruns and `has_enhanced=false`; a real MP3 with the model installed reported
+`has_enhanced=true` after 1.2 s of playback advanced 1.19 s of audio. `--self-test <file>`
+drives that path without the window.

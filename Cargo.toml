@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/core", "crates/infer", "crates/app"]
+members = ["crates/core", "crates/infer", "crates/app", "crates/desktop"]
 
 [workspace.package]
 version = "1.1.6"
@@ -15,6 +15,7 @@ publish = false
 [workspace.dependencies]
 flacify-core = { path = "crates/core" }
 flacify-infer = { path = "crates/infer" }
+flacify = { path = "crates/app" }
 
 anyhow = "1"
 clap = { version = "4", features = ["derive"] }

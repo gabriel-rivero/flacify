@@ -230,8 +230,10 @@ fn kill_tree(child: &mut Child) {
         // SAFETY: `kill` with a negated pid signals the process group this call created
         // with `process_group(0)`; it writes memory only through the libc error path that
         // sets `errno`.
+        // The child leads its group, so its pid is the group id. A pid cannot be recycled
+        // while it is still a live group id, so the signal cannot reach an unrelated
+        // process; a group that is already empty answers ESRCH, which is ignored.
         unsafe {
-            // The child leads its group, so its pid is the group id.
             let group = child.id() as libc::pid_t;
             libc::kill(-group, libc::SIGKILL);
         }

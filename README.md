@@ -3,7 +3,7 @@
 A desktop player that reconstructs the high frequencies an MP3 threw away, and lets
 you hear the difference on a single keystroke.
 
-Status: **1.1.6**, playable on macOS, Linux and Windows. The app opens into a library:
+Status: **1.2.0**, playable on macOS, Linux and Windows. The app opens into a library:
 point it at the folder your music lives in, and it lists the tracks with their tags and
 artwork, searches them beside YouTube results, and keeps the A/B switch in the transport
 bar. `flacify setup` installs the Python sidecar and the model, and the CLI still renders
@@ -115,9 +115,9 @@ which builds and attaches:
 
 - **Windows:** `flacify-setup.exe` (per-user install, Start Menu shortcut) and the raw `flacify.exe`.
 - **macOS:** `flacify.dmg` containing `Flacify.app`.
-- **Debian and Ubuntu:** `flacify_1.1.6_amd64.deb` (`sudo apt install ./flacify_1.1.6_amd64.deb`).
-- **Arch and CachyOS:** `flacify-bin-1.1.6-1-x86_64.pkg.tar.zst`
-  (`sudo pacman -U flacify-bin-1.1.6-1-x86_64.pkg.tar.zst`). The binary needs only alsa,
+- **Debian and Ubuntu:** `flacify_1.2.0_amd64.deb` (`sudo apt install ./flacify_1.2.0_amd64.deb`).
+- **Arch and CachyOS:** `flacify-bin-1.2.0-1-x86_64.pkg.tar.zst`
+  (`sudo pacman -U flacify-bin-1.2.0-1-x86_64.pkg.tar.zst`). The binary needs only alsa,
   libc and libgcc to link; GL, X11 and Wayland are opened when the window starts.
 
 Nothing is signed or notarised yet: on macOS, right-click → Open (or

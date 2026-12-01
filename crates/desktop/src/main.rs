@@ -519,27 +519,38 @@ async fn install_start(
             .map_err(|_| "the app lock is poisoned".to_string())?;
         app.install = Some(running);
     }
-    // Drain on a thread of its own: the channel is the loop, and the window must not wait.
+    // Drain elsewhere: `recv` blocks until a step reports, so holding the lock across it
+    // would freeze every command and the state timer for the whole download.
     let shared = (*app).clone();
-    std::thread::spawn(move || loop {
-        let event = {
-            let app = match shared.lock() {
+    std::thread::spawn(move || {
+        let events = {
+            let mut app = match shared.lock() {
                 Ok(app) => app,
                 Err(_) => return,
             };
-            match app.install.as_ref().map(|running| running.events().recv()) {
-                Some(Ok(event)) => event,
-                Some(Err(_)) => flacify::install::Event::Done(Err("the installer stopped".into())),
+            match app
+                .install
+                .as_mut()
+                .and_then(|running| running.take_events())
+            {
+                Some(events) => events,
                 None => return,
             }
         };
-        let finished = matches!(event, flacify::install::Event::Done(_));
-        let _ = handle.emit("install", InstallEvent::of(&event));
-        if finished {
-            if let Ok(mut app) = shared.lock() {
-                app.install = None;
+        // The receiver outlives the lock: the sender keeps the channel alive, and a closed
+        // channel is the installer having stopped.
+        for event in events.iter() {
+            let finished = matches!(event, flacify::install::Event::Done(_));
+            let _ = handle.emit("install", InstallEvent::of(&event));
+            if finished {
+                if let Ok(mut app) = shared.lock() {
+                    app.install = None;
+                }
+                return;
             }
-            return;
+        }
+        if let Ok(mut app) = shared.lock() {
+            app.install = None;
         }
     });
     Ok(())

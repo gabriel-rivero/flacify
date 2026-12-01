@@ -4,9 +4,7 @@
 //! front end needs data, not a painter, so the same `Progress` callback becomes events it
 //! can render. Both front ends keep their own screen; only this shape is shared.
 
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver};
-use std::sync::Arc;
 use std::thread::JoinHandle;
 
 use crate::process::Cancel;
@@ -42,19 +40,21 @@ pub enum Event {
 
 /// An install in progress: the events, and the token that stops it.
 pub struct Running {
-    events: Receiver<Event>,
-    cancel: Arc<AtomicBool>,
+    events: Option<Receiver<Event>>,
+    cancel: Cancel,
     thread: Option<JoinHandle<()>>,
 }
 
 impl Running {
-    pub fn events(&self) -> &Receiver<Event> {
-        &self.events
+    /// Take the event stream. Once, because an `mpsc` receiver has one consumer, and the
+    /// caller must drain it without holding a lock the installer's own commands need.
+    pub fn take_events(&mut self) -> Option<Receiver<Event>> {
+        self.events.take()
     }
 
     /// Stop the running child and the next step.
     pub fn cancel(&self) {
-        self.cancel.store(true, Ordering::Relaxed);
+        self.cancel.cancel();
     }
 }
 
@@ -124,18 +124,9 @@ pub fn run(paths: Paths, what: Request) -> Running {
     let (sender, events) = mpsc::channel();
     let _ = sender.send(Event::Planned(what.steps()));
 
-    let cancel = Arc::new(AtomicBool::new(false));
-    // `setup::ensure_cancellable` takes the engine's token, so one flag reaches both the
-    // child it is running and the step after it.
+    // One flag, shared: `Cancel` is what the engine polls and what `Running::cancel` sets,
+    // so nothing has to bridge them and no thread is left polling once the install ends.
     let token = Cancel::default();
-    let stopper = Arc::clone(&cancel);
-    let watched = token.clone();
-    let watcher = std::thread::spawn(move || {
-        while !stopper.load(Ordering::Relaxed) {
-            std::thread::sleep(std::time::Duration::from_millis(50));
-        }
-        watched.cancel();
-    });
 
     let plan: Vec<(String, String)> = setup::plan()
         .into_iter()
@@ -165,13 +156,11 @@ pub fn run(paths: Paths, what: Request) -> Running {
         }
         .map_err(|error| format!("{error:#}"));
         let _ = sender.send(Event::Done(result));
-        // The watcher waits for a flag that will not flip once this is done.
-        drop(watcher);
     });
 
     Running {
-        events,
-        cancel,
+        events: Some(events),
+        cancel: token,
         thread: Some(thread),
     }
 }

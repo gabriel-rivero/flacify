@@ -251,7 +251,11 @@ pub fn enumerate(url: &str, cancel: Option<&Cancel>) -> Result<Vec<Listed>> {
         let title = clean(parts.next());
         let artist = clean(parts.next());
         let duration_secs = parts.next().and_then(seconds);
-        let thumbnail = clean(parts.next()).filter(|url| has_scheme(url));
+        // `--flat-playlist` prints `NA` here, so a YouTube id falls back to the address
+        // ytimg serves for every video. A URL a caller already has still wins.
+        let thumbnail = clean(parts.next())
+            .filter(|url| has_scheme(url))
+            .or_else(|| youtube_thumbnail(id, webpage));
         let request = if has_scheme(webpage) {
             let video_id =
                 video_id_of(webpage).unwrap_or_else(|| format!("url-{}", short_hash(webpage)));
@@ -302,16 +306,43 @@ pub fn search(query: &str, count: usize) -> Result<Vec<Listed>> {
     enumerate(&search_url(query, count), None)
 }
 
-/// A YouTube browse surface, by name, for the app's home row.
+/// A YouTube browse surface, for the app's home row.
 ///
-/// These are the pages a logged-out browser sees, so no account or API key is involved.
-pub const BROWSE_TRENDING: &str =
-    "https://www.youtube.com/feed/trending?bp=4gINGgt5dG1hX2NoYXJ0cw%3D%3D";
-pub const BROWSE_MUSIC: &str = "https://music.youtube.com/";
+/// `feed/trending` and `feed/explore` no longer resolve: yt-dlp reports that both redirect
+/// to the site home page, and `music.youtube.com/` is an unsupported URL, so the home row
+/// is a set of named searches instead. They need no account, no API key and no video id,
+/// and they keep working when a feed is removed.
+pub const BROWSE_SURFACES: &[(&str, &str)] = &[
+    ("Trending", "trending music"),
+    ("New releases", "new music this week"),
+    ("Electronic", "electronic music mix"),
+    ("Ambient", "ambient music long play"),
+    ("Jazz", "jazz standards playlist"),
+    ("Classical", "classical music"),
+];
 
-/// List one browse surface. Each name is a URL the caller already trusts, not input.
-pub fn browse(url: &str) -> Result<Vec<Listed>> {
-    enumerate(url, None)
+/// One browse surface: its label and a bounded set of its tracks.
+pub fn browse(label: &str, query: &str, count: usize) -> Result<Vec<Listed>> {
+    let query = query.trim();
+    anyhow::ensure!(!query.is_empty(), "browsing {label} needs a query");
+    enumerate(&search_url(query, count), None)
+}
+
+/// The thumbnail address for a YouTube video id, when the listing named one.
+///
+/// `hqdefault.jpg` exists for every video that ever played, so this needs no extra yt-dlp
+/// call and no download: the window renders it. Only a real id qualifies, never a `url-`
+/// hash, which no image host knows about.
+fn youtube_thumbnail(id: &str, webpage: &str) -> Option<String> {
+    // A `url-` id is a hash this module invented for a page it could not parse; no image
+    // host knows it, and `sanitised` accepts it because a hash is alphanumeric.
+    let known = sanitised(id).is_some() && !id.starts_with("url-");
+    let video = video_id_of(webpage);
+    if !known && video.is_none() {
+        return None;
+    }
+    let id = video.unwrap_or_else(|| id.to_string());
+    Some(format!("https://i.ytimg.com/vi/{id}/hqdefault.jpg"))
 }
 
 fn has_scheme(text: &str) -> bool {
@@ -1113,6 +1144,49 @@ printf '%s\t%s\t%s\t%s\n' "FLACIFY-FETCH" "{wav}" "Some Title" "Some Artist"
             std::fs::set_permissions(&script, permissions).expect("chmod");
         }
         script
+    }
+
+    #[test]
+    fn given_the_browse_surfaces_when_listed_then_every_one_is_a_search_not_a_feed() {
+        // `feed/trending` and `feed/explore` no longer resolve and `music.youtube.com/` is
+        // unsupported, so a browse surface must be a query yt-dlp can search. A URL here
+        // would be the old bug back: it lists nothing and fails the whole home row.
+        assert!(!BROWSE_SURFACES.is_empty());
+        for (label, query) in BROWSE_SURFACES {
+            assert!(!label.trim().is_empty(), "a surface needs a label");
+            assert!(!query.trim().is_empty(), "{label} has no query");
+            assert!(
+                !query.starts_with("http"),
+                "{label} points at a page that may not exist"
+            );
+            assert!(
+                !query.starts_with("feed/"),
+                "{label} names a feed YouTube removed"
+            );
+        }
+    }
+
+    #[test]
+    fn given_a_video_id_when_no_thumbnail_is_listed_then_the_ytimg_address_is_used() {
+        let thumbnail = youtube_thumbnail("SM4tQcUt_mQ", "").expect("an address");
+        assert_eq!(
+            thumbnail,
+            "https://i.ytimg.com/vi/SM4tQcUt_mQ/hqdefault.jpg"
+        );
+    }
+
+    #[test]
+    fn given_a_webpage_url_when_no_thumbnail_is_listed_then_its_video_id_is_used() {
+        let thumbnail = youtube_thumbnail("", "https://www.youtube.com/watch?v=SM4tQcUt_mQ")
+            .expect("an address");
+        assert!(thumbnail.contains("SM4tQcUt_mQ"));
+    }
+
+    #[test]
+    fn given_something_that_is_not_a_video_when_asked_for_a_thumbnail_then_there_is_none() {
+        assert!(youtube_thumbnail("", "").is_none());
+        assert!(youtube_thumbnail("url-0123abcd", "").is_none());
+        assert!(youtube_thumbnail("not an id", "https://example.com/a").is_none());
     }
 
     #[test]

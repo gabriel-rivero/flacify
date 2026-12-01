@@ -4,21 +4,30 @@
 
   let {
     items,
+    surfaces,
     onPlay,
-    onHome,
+    onSurface,
   }: {
     items: Remote[];
+    surfaces: { label: string }[];
     onPlay: (item: Remote) => void;
-    onHome: () => void;
+    onSurface: (label: string) => void;
   } = $props();
 </script>
 
 <section>
+  {#if surfaces.length > 0}
+    <div class="shelves">
+      {#each surfaces as surface (surface.label)}
+        <button onclick={() => onSurface(surface.label)}>{surface.label}</button>
+      {/each}
+    </div>
+  {/if}
+
   {#if items.length === 0}
     <div class="empty">
-      <h2>Search YouTube, or load what is trending</h2>
+      <h2>Search YouTube, or pick a shelf</h2>
       <p class="weak">Audio is fetched with yt-dlp when you play a track. Nothing is downloaded until then.</p>
-      <button onclick={onHome}>Load trending</button>
     </div>
   {:else}
     <div class="grid scroll">
@@ -59,6 +68,18 @@
   h2 {
     font-size: 18px;
     margin: 0;
+  }
+
+  .shelves {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-bottom: 8px;
+  }
+
+  .shelves button {
+    padding: 5px 12px;
+    font-size: 13px;
   }
 
   .grid {

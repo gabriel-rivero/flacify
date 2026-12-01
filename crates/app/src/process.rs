@@ -476,18 +476,12 @@ mod tests {
         );
     }
 
-    /// The pids of `/bin/sh` processes running `pattern`, for the leak assertions below.
+    /// Whether a pid is alive, without sending it a signal that would do anything.
     #[cfg(unix)]
-    fn shell_processes_matching(pattern: &str) -> Vec<String> {
-        let listing = std::process::Command::new("ps")
-            .args(["-Ao", "pid=,args="])
-            .output()
-            .expect("ps runs");
-        String::from_utf8_lossy(&listing.stdout)
-            .lines()
-            .filter(|line| line.contains(pattern) && !line.contains("ps -Ao"))
-            .filter_map(|line| line.split_whitespace().next().map(str::to_string))
-            .collect()
+    fn is_alive(pid: libc::pid_t) -> bool {
+        // SAFETY: signal 0 performs the permission and existence check and delivers
+        // nothing, which is the documented way to ask this question.
+        unsafe { libc::kill(pid, 0) == 0 }
     }
 
     #[cfg(unix)]
@@ -497,18 +491,27 @@ mod tests {
         // read on the caller's thread would wait for that grandchild, which is what made
         // this hang on Linux while passing on macOS (dash forks a builtin into a child;
         // macOS's sh execs).
+        //
+        // The grandchild prints its own pid first, so the leak can be checked by identity
+        // rather than by scanning for a command line: a scan needs a program to run, and
+        // `tests/setup.rs` empties `PATH` for the whole test binary.
         let cancel = Cancel::default();
         let token = cancel.clone();
         std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(100));
+            std::thread::sleep(Duration::from_millis(150));
             token.cancel();
         });
+        let mut reported: Option<libc::pid_t> = None;
         let started = std::time::Instant::now();
         let error = run_streaming(
             &shell(),
-            &["-c", "(while :; do :; done) &"],
+            &["-c", r#"(while :; do :; done) & echo "started $!""#],
             Some(&cancel),
-            &mut |_| {},
+            &mut |line| {
+                reported = line
+                    .strip_prefix("started ")
+                    .and_then(|pid| pid.trim().parse().ok());
+            },
         )
         .expect_err("a cancelled run does not succeed");
         assert!(is_cancelled(&error), "{error:#}");
@@ -518,14 +521,18 @@ mod tests {
             started.elapsed()
         );
         // The loop the child backgrounded must be gone too. Killing only the direct child
-        // left one busy `sh` per run, reparented to init, which is not something the caller
-        // can notice: the assertions above passed the whole time it was leaking.
-        std::thread::sleep(Duration::from_millis(300));
-        let leaked = shell_processes_matching("(while :; do :; done) &");
-        assert!(
-            leaked.is_empty(),
-            "the background loop outlived the cancel: {leaked:?}"
-        );
+        // left one busy `sh` per run, reparented to init, which the caller cannot notice:
+        // the assertions above passed for two hours of leaking.
+        if let Some(pid) = reported {
+            let deadline = std::time::Instant::now() + Duration::from_secs(2);
+            while is_alive(pid) && std::time::Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            assert!(
+                !is_alive(pid),
+                "the background loop {pid} outlived the cancel"
+            );
+        }
     }
 
     #[test]

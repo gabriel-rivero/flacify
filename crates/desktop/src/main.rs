@@ -271,10 +271,36 @@ async fn search(query: String) -> Result<Vec<Remote>, String> {
     .map_err(|error| error.to_string())?
 }
 
+/// The browse surfaces the home row offers, so one list defines what the window shows.
 #[tauri::command]
-async fn youtube_home() -> Result<Vec<Remote>, String> {
+fn youtube_surfaces() -> Vec<Surface> {
+    youtube::BROWSE_SURFACES
+        .iter()
+        .map(|(label, _)| Surface {
+            label: label.to_string(),
+        })
+        .collect()
+}
+
+#[derive(serde::Serialize)]
+struct Surface {
+    label: String,
+}
+
+#[tauri::command]
+async fn youtube_home(label: Option<String>) -> Result<Vec<Remote>, String> {
+    // The label names one entry of `BROWSE_SURFACES`; it is never a URL, so a caller
+    // cannot turn the home row into a request for something else.
+    let (name, query) = youtube::BROWSE_SURFACES
+        .iter()
+        .find(|(name, _)| match label.as_deref() {
+            Some(wanted) => name.eq_ignore_ascii_case(wanted),
+            None => true,
+        })
+        .map(|(name, query)| (*name, *query))
+        .ok_or_else(|| format!("{} is not a browse surface", label.unwrap_or_default()))?;
     tauri::async_runtime::spawn_blocking(move || {
-        youtube::browse(youtube::BROWSE_TRENDING)
+        youtube::browse(name, query, 24)
             .map(|listed| listed.iter().map(Remote::from).collect::<Vec<_>>())
             .map_err(|error| format!("{error:#}"))
     })
@@ -445,6 +471,33 @@ fn main() {
             std::process::exit(1);
         }
     };
+    // `--browse-test [surface]` runs the exact call the home row makes, so the browse path
+    // can be proven where synthetic clicks never reach the webview.
+    if std::env::args().nth(1).as_deref() == Some("--browse-test") {
+        let wanted = std::env::args().nth(2);
+        let surfaces = youtube_surfaces();
+        println!(
+            "surfaces: {:?}",
+            surfaces.iter().map(|s| &s.label).collect::<Vec<_>>()
+        );
+        let label = wanted.unwrap_or_else(|| surfaces[0].label.clone());
+        let listed = match tauri::async_runtime::block_on(youtube_home(Some(label.clone()))) {
+            Ok(items) => items,
+            Err(error) => {
+                eprintln!("{label}: FAILED {error}");
+                std::process::exit(1);
+            }
+        };
+        println!("{label}: {} results", listed.len());
+        for item in listed.iter().take(3) {
+            println!(
+                "  {:.60} | {:?}s | thumbnail={:?}",
+                item.title, item.duration_secs, item.thumbnail
+            );
+        }
+        return;
+    }
+
     // `--self-test <file>` drives the same path a row click does, without the window. It
     // exists so the packaged binary can prove playback on a machine where synthetic clicks
     // never reach the webview.
@@ -520,6 +573,7 @@ fn main() {
             set_music_folder,
             scan_library,
             search,
+            youtube_surfaces,
             youtube_home,
             open_local,
             open_url,

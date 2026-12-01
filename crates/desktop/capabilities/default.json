@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "What the app window may call. The core commands are ours; the dialog plugin needs its own grant or every picker call is denied.",
+  "windows": ["main"],
+  "permissions": ["core:default", "dialog:default"]
+}

@@ -70,18 +70,31 @@
   }
 
   async function chooseFolder() {
-    const picked = await pickFolder({ directory: true, multiple: false });
-    if (typeof picked !== "string") return;
-    busy = "scanning";
+    // The picker call itself can fail: a denied plugin permission rejects here rather
+    // than returning null. Outside a try that was an unhandled rejection, and the click
+    // looked like it did nothing at all.
     try {
+      const picked = await pickFolder({ directory: true, multiple: false });
+      if (typeof picked !== "string") return;
+      busy = "scanning";
       const scan = await invoke<Scan>("set_music_folder", { folder: picked });
       apply(scan);
       view = "local";
       notice = null;
     } catch (error) {
-      notice = String(error);
+      notice = `folder: ${String(error)}`;
     } finally {
       busy = null;
+    }
+  }
+
+  let surfaces: { label: string }[] = $state([]);
+
+  async function loadSurfaces() {
+    try {
+      surfaces = await invoke<{ label: string }[]>("youtube_surfaces");
+    } catch (error) {
+      notice = `browse: ${String(error)}`;
     }
   }
 
@@ -125,10 +138,10 @@
     }
   }
 
-  async function loadHome() {
-    busy = "loading";
+  async function loadHome(label?: string) {
+    busy = label ? `loading ${label}` : "loading";
     try {
-      remote = await invoke<Remote[]>("youtube_home");
+      remote = await invoke<Remote[]>("youtube_home", { label: label ?? null });
       notice = null;
     } catch (error) {
       notice = String(error);
@@ -163,6 +176,7 @@
 
   onMount(() => {
     void loadConfig();
+    void loadSurfaces();
     let stop: (() => void) | undefined;
     void listen<PlayerState>("state", (event) => {
       state = { ...empty(), ...event.payload };
@@ -204,7 +218,12 @@
     {#if view === "local"}
       <LocalView {tracks} {problems} {folder} onPlay={playTrack} onChooseFolder={chooseFolder} />
     {:else if view === "youtube"}
-      <BrowseView items={remote} onPlay={playRemote} onHome={loadHome} />
+      <BrowseView
+        items={remote}
+        surfaces={surfaces}
+        onPlay={playRemote}
+        onSurface={(label) => loadHome(label)}
+      />
     {:else}
       <section class="now">
         <h1>{state.title ?? "Nothing playing"}</h1>

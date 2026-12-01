@@ -318,6 +318,28 @@ mod tests {
     }
 
     #[test]
+    fn given_embedded_picture_bytes_when_stored_twice_then_one_file_is_written() {
+        let root = temp_root("art");
+        let art_dir = root.join("art");
+        let picture = b"\x89PNG\r\n\x1a\nfake-but-stable-bytes";
+        let first = store_art(picture, &art_dir).expect("a name");
+        let second = store_art(picture, &art_dir).expect("a name");
+        assert_eq!(first, second, "the name is the content, so it repeats");
+        assert!(art_dir.join(&first).exists());
+        let files: Vec<_> = std::fs::read_dir(&art_dir)
+            .unwrap()
+            .filter_map(Result::ok)
+            .collect();
+        assert_eq!(files.len(), 1, "the same picture is stored once");
+    }
+
+    #[test]
+    fn given_no_picture_when_stored_then_nothing_is_written() {
+        let root = temp_root("art-empty");
+        assert!(store_art(&[], &root.join("art")).is_none());
+    }
+
+    #[test]
     fn given_a_row_without_a_title_when_displayed_then_the_file_name_is_used() {
         let row = TrackRow {
             path: PathBuf::from("/music/song.mp3"),

@@ -53,6 +53,7 @@ today; a crate that is not there is not used, whatever an earlier plan said.
 | `tauri-build` | desktop | generates the context the `tauri!` macros need at build time | must not drift from `tauri` |
 | `tauri-plugin-dialog` | desktop | the folder picker the first run needs | the JS package and the crate version-check each other at build time |
 | `flacify` | desktop | the engine crate, as a library | the desktop crate owns no audio code |
+| `base64` | desktop | artwork as a data URL, which the CSP allows without an asset scope | the library root is `FLACIFY_HOME`, so a static asset scope cannot cover it |
 | `arc-swap` | app | hands the render frontier, resident segment and status to the window without a lock | — |
 | `blake3` | app | cache keys and model checksums | — |
 | `realfft` | core, app | FFT for the cutoff detector, spectrogram, loudness | — |

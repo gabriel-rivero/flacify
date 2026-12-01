@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { invoke } from "@tauri-apps/api/core";
   import type { Track } from "./types";
   import { clock } from "./types";
 
@@ -15,6 +16,24 @@
     onPlay: (index: number) => void;
     onChooseFolder: () => void;
   } = $props();
+
+  // Artwork arrives as a data URL from one command per track, keyed by file name so two
+  // tracks on one album share one fetch.
+  let art = $state<Record<string, string>>({});
+
+  $effect(() => {
+    for (const track of tracks) {
+      const name = track.art;
+      if (!name || art[name]) continue;
+      void invoke<string>("artwork", { name })
+        .then((url) => {
+          art[name] = url;
+        })
+        .catch(() => {
+          // A missing picture keeps the row's placeholder; nothing else is worth saying.
+        });
+    }
+  });
 </script>
 
 <section>
@@ -43,8 +62,8 @@
       {#each tracks as track, index (track.path)}
         <button class="row" onclick={() => onPlay(index)}>
           <span class="art">
-            {#if track.art}
-              <img src={`asset://localhost/${encodeURIComponent(track.art)}`} alt="" />
+            {#if track.art && art[track.art]}
+              <img src={art[track.art]} alt="" />
             {/if}
           </span>
           <span class="title">{track.title}</span>

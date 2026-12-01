@@ -4,6 +4,7 @@ export type Track = {
   artist: string | null;
   album: string | null;
   duration_secs: number | null;
+  /** A path relative to the asset protocol root, without a leading slash. */
   art: string | null;
 };
 

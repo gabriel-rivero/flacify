@@ -12,6 +12,7 @@ tauri-build = { version = "2", features = [] }
 
 [dependencies]
 flacify.workspace = true
+base64 = "0.22"
 tauri = { version = "2.12", features = [] }
 tauri-plugin-dialog = "2.8.4"
 tracing.workspace = true

@@ -58,12 +58,12 @@ struct Track {
     artist: Option<String>,
     album: Option<String>,
     duration_secs: Option<f64>,
-    /// A file name in the `library/art` cache.
+    /// The artwork's file name in the cache, to pass to `artwork`.
     art: Option<String>,
 }
 
-impl From<&TrackRow> for Track {
-    fn from(row: &TrackRow) -> Self {
+impl Track {
+    fn of(row: &TrackRow) -> Self {
         Self {
             path: row.path.display().to_string(),
             title: row.display_title().to_string(),
@@ -248,7 +248,7 @@ impl ScanView {
     fn of(index: &Index, summary: &ScanSummary) -> Self {
         Self {
             root: index.root.display().to_string(),
-            tracks: index.tracks.iter().map(Track::from).collect(),
+            tracks: index.tracks.iter().map(Track::of).collect(),
             read: summary.read,
             kept: summary.kept,
             problems: summary
@@ -365,6 +365,39 @@ fn seek(app: State<Shared>, seconds: f64) -> Result<(), String> {
     Ok(())
 }
 
+/// The artwork for one track, as a data URL.
+///
+/// Served through a command rather than the asset protocol because the library root is
+/// `FLACIFY_HOME`, which a static scope cannot cover: the scope is resolved once from the
+/// platform default, and a test home or a user override is outside it.
+#[tauri::command]
+fn artwork(app: State<Shared>, name: String) -> Result<String, String> {
+    let app = app
+        .lock()
+        .map_err(|_| "the app lock is poisoned".to_string())?;
+    // Only a bare file name from our own index is served, never a path the window chose.
+    if name.contains('/') || name.contains('\\') || name.contains("..") {
+        return Err("not an artwork name".to_string());
+    }
+    let path = Index::art_dir(&app.paths).join(&name);
+    let bytes = std::fs::read(&path).map_err(|error| format!("{}: {error}", path.display()))?;
+    let mime = sniff_image(&bytes);
+    use base64::Engine as _;
+    let encoded = base64::engine::general_purpose::STANDARD.encode(&bytes);
+    Ok(format!("data:{mime};base64,{encoded}"))
+}
+
+/// The MIME type from the first bytes, because the cache stores the picture as it came.
+fn sniff_image(bytes: &[u8]) -> &'static str {
+    match bytes {
+        [0xFF, 0xD8, ..] => "image/jpeg",
+        [0x89, b'P', b'N', b'G', ..] => "image/png",
+        [b'G', b'I', b'F', ..] => "image/gif",
+        [b'R', b'I', b'F', b'F', _, _, _, _, b'W', b'E', b'B', b'P', ..] => "image/webp",
+        _ => "application/octet-stream",
+    }
+}
+
 #[tauri::command]
 fn state(app: State<Shared>) -> Result<PlayerState, String> {
     let app = app
@@ -477,7 +510,8 @@ fn main() {
             pause,
             toggle,
             seek,
-            state
+            state,
+            artwork
         ])
         .run(tauri::generate_context!())
         .expect("the flacify window");

@@ -95,10 +95,17 @@ pub fn run_streaming(
     if cancel.is_some_and(Cancel::is_cancelled) {
         return Err(anyhow::Error::new(Cancelled));
     }
-    let mut child = std::process::Command::new(program)
+    let mut invocation = std::process::Command::new(program);
+    invocation
         .args(args)
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
+        .stderr(Stdio::piped());
+    // Its own process group, so a cancel reaches what the child spawned as well as the
+    // child. A shell's background job is otherwise reparented to init and outlives the
+    // kill: `sh -c 'cmd &'` and `yt-dlp` starting `ffmpeg` both do it.
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(&mut invocation, 0);
+    let mut child = invocation
         .spawn()
         .with_context(|| format!("running {command}"))?;
     let pipe = child
@@ -208,12 +215,40 @@ fn wait_for(shared: &SharedChild, cancel: Option<&Cancel>) -> Result<ExitStatus>
     }
 }
 
+/// Kills the child and everything it started, not only the direct child.
+///
+/// The child leads its own process group, so a signal to the negated pid reaches the whole
+/// tree in one call. Only the direct child would otherwise die: a background job a shell
+/// forked is reparented to init and keeps running, which is what left `sh -c '(while :; do
+/// :; done) &'` burning a core per cancelled test run.
+///
+/// `kill` the syscall, not `kill` the program: no `PATH`, no extra process, and it keeps
+/// working where a test has emptied `PATH`.
+fn kill_tree(child: &mut Child) {
+    #[cfg(unix)]
+    fn group(child: &mut Child) {
+        // SAFETY: `kill` with a negated pid signals the process group this call created
+        // with `process_group(0)`; it writes memory only through the libc error path that
+        // sets `errno`.
+        unsafe {
+            // The child leads its group, so its pid is the group id.
+            let group = child.id() as libc::pid_t;
+            libc::kill(-group, libc::SIGKILL);
+        }
+    }
+    #[cfg(unix)]
+    group(child);
+    // The direct child always, on every platform: on Unix it is in the same group, and as
+    // a reaped pid this is the harmless `InvalidInput` a `Child::kill` already reports.
+    let _ = child.kill();
+}
+
 /// Kills the child and waits a bounded time for it, so a cancel cannot leak a process.
 fn reap(shared: &SharedChild) {
     let deadline = std::time::Instant::now() + REAP;
     {
         let mut child = shared.lock().expect("the child handle");
-        let _ = child.kill();
+        kill_tree(&mut child);
     }
     while std::time::Instant::now() < deadline {
         let mut child = shared.lock().expect("the child handle");
@@ -246,7 +281,7 @@ impl Watchdog {
             }
             if token.is_cancelled() {
                 if let Ok(mut child) = child.lock() {
-                    let _ = child.kill();
+                    kill_tree(&mut child);
                 }
                 return;
             }
@@ -439,6 +474,20 @@ mod tests {
         );
     }
 
+    /// The pids of `/bin/sh` processes running `pattern`, for the leak assertions below.
+    #[cfg(unix)]
+    fn shell_processes_matching(pattern: &str) -> Vec<String> {
+        let listing = std::process::Command::new("ps")
+            .args(["-Ao", "pid=,args="])
+            .output()
+            .expect("ps runs");
+        String::from_utf8_lossy(&listing.stdout)
+            .lines()
+            .filter(|line| line.contains(pattern) && !line.contains("ps -Ao"))
+            .filter_map(|line| line.split_whitespace().next().map(str::to_string))
+            .collect()
+    }
+
     #[cfg(unix)]
     #[test]
     fn given_a_cancelled_child_whose_output_outlives_it_then_the_caller_does_not_wait() {
@@ -465,6 +514,15 @@ mod tests {
             started.elapsed() < Duration::from_secs(3),
             "waited {:?} on a process it had already killed",
             started.elapsed()
+        );
+        // The loop the child backgrounded must be gone too. Killing only the direct child
+        // left one busy `sh` per run, reparented to init, which is not something the caller
+        // can notice: the assertions above passed the whole time it was leaking.
+        std::thread::sleep(Duration::from_millis(300));
+        let leaked = shell_processes_matching("(while :; do :; done) &");
+        assert!(
+            leaked.is_empty(),
+            "the background loop outlived the cancel: {leaked:?}"
         );
     }
 

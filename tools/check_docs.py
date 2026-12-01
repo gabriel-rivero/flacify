@@ -157,15 +157,27 @@ def workspace():
 
 
 def crate_deps(member_dir, internal):
-    """External package names one crate actually depends on."""
+    """External package names one crate actually depends on.
+
+    Target-specific tables count: `[target.'cfg(unix)'.dependencies]` is how a crate
+    depends on `libc` on the platforms this app ships, and reading only the unconditional
+    tables reported that as "not a direct dependency".
+    """
     manifest = os.path.join(ROOT, member_dir, "Cargo.toml")
     data = tomllib.load(open(manifest, "rb"))
+    sections = ("dependencies", "build-dependencies")
     names = set()
-    for section in ("dependencies", "build-dependencies"):
+    for section in sections:
         for name, spec in data.get(section, {}).items():
             if name in internal:
                 continue
             names.add(spec.get("package", name) if isinstance(spec, dict) else name)
+    for _, tables in data.get("target", {}).items():
+        for section in sections:
+            for name, spec in tables.get(section, {}).items():
+                if name in internal:
+                    continue
+                names.add(spec.get("package", name) if isinstance(spec, dict) else name)
     return names
 
 
@@ -387,6 +399,16 @@ def self_test():
     assert slug("The sink, end to end (A3), 2026-11-18") == "the-sink-end-to-end-a3-2026-11-18"
     text = "## Crates\n\n| a | b |\n|---|---|\n| `crates/x` | y |\n"
     assert table_rows(text, "## Crates") == [["`crates/x`", "y"]]
+    # A dependency declared under `[target.'cfg(unix)'.dependencies]` is still a direct
+    # dependency: reading only the unconditional tables reported `libc` as transitive.
+    manifest = os.path.join(ROOT, "crates", "app", "Cargo.toml")
+    data = tomllib.load(open(manifest, "rb"))
+    target_only = set()
+    for tables in data.get("target", {}).values():
+        target_only |= set(tables.get("dependencies", {}))
+    assert target_only, "the app depends on something per target"
+    names = crate_deps(os.path.join("crates", "app"), set())
+    assert target_only <= names, f"target-only deps missing from crate_deps: {target_only - names}"
     # A member key is a forward-slash path on every platform, so the workspace table
     # matches the docs it is compared with on Windows too.
     assert os.path.join("crates", "app").replace(os.sep, "/") == "crates/app"

@@ -1915,6 +1915,7 @@ dependencies = [
  "flacify-core",
  "flacify-infer",
  "hound",
+ "libc",
  "lofty",
  "realfft",
  "serde",

@@ -61,6 +61,7 @@ today; a crate that is not there is not used, whatever an earlier plan said.
 | `serde`, `serde_json` | app, core (dev) | cache manifest, settings, fixture goldens | — |
 | `tracing` + `tracing-subscriber` | app | structured logs to a rolling file | no `tracing-appender`: the rolling file is hand-rolled |
 | `thiserror`, `anyhow` | core + infer, app | typed errors internally, context at the edges | — |
+| `libc` | app (unix) | `kill` the syscall, so a cancelled run kills the process group it started rather than one shell | already linked through `cpal`, `nix` and `libdbus-sys`; this only makes it direct |
 
 The resampler is not a crate: `crates/core/src/dsp/resample.rs` is a port of
 `scipy.signal.resample_poly`, pinned by the scipy golden tests. The rings and the

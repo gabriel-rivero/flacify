@@ -68,7 +68,7 @@ pub enum Resolution {
 
 /// Which side of the device the caller is asking about.
 #[derive(Clone, Copy, Debug)]
-pub(crate) enum Direction {
+pub enum Direction {
     Input,
     Output,
 }
@@ -141,11 +141,7 @@ fn device_names(available: &[DeviceInfo]) -> Vec<String> {
 
 /// The error for a name that matched nothing, or matched more than one thing. Public
 /// inside the crate so a command that must not fall back can reuse the wording.
-pub(crate) fn missing_message(
-    direction: Direction,
-    requested: &str,
-    available: &[String],
-) -> String {
+pub fn missing_message(direction: Direction, requested: &str, available: &[String]) -> String {
     let kind = direction.label();
     let listed = if available.is_empty() {
         "(none)".to_string()

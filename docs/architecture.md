@@ -318,13 +318,16 @@ decision per window. Below that the export is wrong, whatever it sounds like.
 One module per job, in the crate that owns it. Each file opens with a `//!` line saying
 what it is; this table is the map to those lines.
 
-### `crates/app` (the binary)
+### `crates/app` (the engine library, `lib.rs`)
+
+The crate is both a library and a binary. Everything below `main.rs` that is not a
+surface lives in the library, so a second front end can call `Session`, `AudioEngine`,
+`Queue` and `Paths` without linking `eframe`.
 
 | module | job |
 |---|---|
-| `main.rs` | parse the CLI and dispatch to one `commands/` module |
-| `cli.rs` | the clap surface: one subcommand per thing the app does |
-| `commands/` | one `run` each: `setup.rs`, `probe.rs`, `enhance.rs`, `play.rs`, `ab.rs`, `batch.rs`, `cache.rs`, `devices.rs`, `diagnose.rs`, `sink.rs` |
+| `alloc_counter.rs` | allocations on this thread, so a test pins the callback's no-allocation rule |
+| `waveform.rs` | per-bar RMS of the original on a fixed bar grid, for the window and the app shell |
 | `decode.rs` | symphonia → planar f32, channel map, polyphase resample to 48 kHz |
 | `render.rs` | one track through the model, start to finish |
 | `session.rs` | one app run: installed paths, one resident model, a file becoming playback |
@@ -339,13 +342,11 @@ what it is; this table is the map to those lines.
 | `device.rs` | `cpal` output and capture: list, open by name, one-time resample |
 | `ab.rs` | the blind A/B run: seeded plan, answers, level gate, report |
 | `batch.rs` | a folder rendered one file at a time |
-| `diagnose.rs` | one text file with the facts an issue needs |
 | `setup.rs` | first-run provisioning: `uv`, CPython, wheels, weights, `yt-dlp`, resumable state |
 | `process.rs` | running another program: one child, its output read as it arrives, killed on cancel |
 | `youtube.rs` | a URL as a source: `yt-dlp` fetches the audio or lists a playlist, then the pipeline gets a file |
 | `playlist.rs` | the queue: folder, `.m3u`/`.m3u8`/`.pls` and yt-dlp listings as entries, one cursor |
-| `first_run.rs` | provisioning from inside the window |
-| `ui.rs` | the egui window: one toggle, one transport, progress, the truth about enhancement |
+| `ui.rs` | the egui window: one toggle, one transport, progress, the truth about enhancement (binary only) |
 | `spectrum.rs` | two spectra of the same moment, so the switch shows what it does |
 | `splice.rs` | swap the model's low band for the input's |
 | `loudness.rs` | BS.1770 loudness, so the two sides of the switch are the same level |
@@ -353,6 +354,20 @@ what it is; this table is the map to those lines.
 | `flac.rs` | writing 24-bit FLAC |
 | `wav.rs` | writing 32-bit float WAV |
 | `bin/sink_probe.rs` | S2: play a tone into a loopback device and read it back, to measure drift |
+
+### `crates/app` binary-only modules
+
+These are the `egui` surface and the command line. They are `mod`s in `main.rs`, not in
+`lib.rs`, so the library does not depend on a window toolkit.
+
+| module | job |
+|---|---|
+| `main.rs` | parse the CLI and dispatch to one `commands/` module |
+| `cli.rs` | the clap surface: one subcommand per thing the app does |
+| `commands/` | one `run` each: `setup.rs`, `probe.rs`, `enhance.rs`, `play.rs`, `ab.rs`, `batch.rs`, `cache.rs`, `devices.rs`, `diagnose.rs`, `sink.rs` |
+| `first_run.rs` | provisioning from inside the window |
+| `ui.rs` | the `egui` window, described above |
+| `diagnose.rs` | one text file with the facts an issue needs |
 
 ### `crates/core` (pure, no I/O)
 

@@ -10,7 +10,7 @@ use flacify_core::SAMPLE_RATE;
 use crate::loudness;
 
 /// Length of each excerpt, in seconds.
-pub(crate) const EXCERPT_SECS: f64 = 6.0;
+pub const EXCERPT_SECS: f64 = 6.0;
 
 /// The most the two sides of one excerpt may differ in integrated loudness.
 pub(crate) const MAX_LEVEL_DIFF_DB: f64 = 0.5;
@@ -20,28 +20,28 @@ const Z_95: f64 = 1.959_963_984_540_054;
 
 /// Which of a trial's two excerpts holds the generated side.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) enum Position {
+pub enum Position {
     First,
     Second,
 }
 
 /// One of the two signals.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) enum Side {
+pub enum Side {
     Original,
     Generated,
 }
 
 /// The order one trial plays its sides in.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) enum Order {
+pub enum Order {
     OriginalFirst,
     GeneratedFirst,
 }
 
 impl Order {
     /// The side the operator hears first.
-    pub(crate) fn first(self) -> Side {
+    pub fn first(self) -> Side {
         match self {
             Self::OriginalFirst => Side::Original,
             Self::GeneratedFirst => Side::Generated,
@@ -49,7 +49,7 @@ impl Order {
     }
 
     /// The side the operator hears second.
-    pub(crate) fn second(self) -> Side {
+    pub fn second(self) -> Side {
         match self.first() {
             Side::Original => Side::Generated,
             Side::Generated => Side::Original,
@@ -67,15 +67,15 @@ impl Order {
 
 /// One excerpt pair: where it starts, its order, the answer and the answer key.
 #[derive(Clone, PartialEq, Eq, Debug)]
-pub(crate) struct Trial {
-    pub(crate) index: u32,
+pub struct Trial {
+    pub index: u32,
     /// Start of the excerpt, in frames at 48 kHz.
-    pub(crate) excerpt_start: usize,
-    pub(crate) order: Order,
+    pub excerpt_start: usize,
+    pub order: Order,
     /// Where the generated side played; `answer` is compared with it.
-    pub(crate) truth: Position,
-    pub(crate) answer: Option<Position>,
-    pub(crate) correct: Option<bool>,
+    pub truth: Position,
+    pub answer: Option<Position>,
+    pub correct: Option<bool>,
 }
 
 impl Trial {
@@ -93,7 +93,7 @@ impl Trial {
 
 /// The trials one seed asks, in the order it asks them.
 #[derive(Debug)]
-pub(crate) struct Plan {
+pub struct Plan {
     seed: u64,
     excerpt_frames: usize,
     trials: Vec<Trial>,
@@ -105,7 +105,7 @@ impl Plan {
     /// Each trial gets its own slice of the track, so no content is heard twice, and the
     /// start within the slice is drawn from the seed. Fails when the track cannot hold the
     /// trials at this excerpt length: the caller passes a smaller `--trials`.
-    pub(crate) fn new(
+    pub fn new(
         seed: u64,
         trial_count: u32,
         track_frames: usize,
@@ -146,16 +146,16 @@ impl Plan {
         self.seed
     }
 
-    pub(crate) fn excerpt_frames(&self) -> usize {
+    pub fn excerpt_frames(&self) -> usize {
         self.excerpt_frames
     }
 
-    pub(crate) fn trials(&self) -> &[Trial] {
+    pub fn trials(&self) -> &[Trial] {
         &self.trials
     }
 
     /// Record what the operator said for one trial, and score it against the truth.
-    pub(crate) fn record(&mut self, index: u32, answer: Position) -> Result<()> {
+    pub fn record(&mut self, index: u32, answer: Position) -> Result<()> {
         let total = self.trials.len();
         let trial = self
             .trials
@@ -167,7 +167,7 @@ impl Plan {
     }
 
     /// The answered trials, or `None` when the operator answered none.
-    pub(crate) fn score(&self) -> Option<Score> {
+    pub fn score(&self) -> Option<Score> {
         let answered = self
             .trials
             .iter()
@@ -195,25 +195,25 @@ impl Plan {
 
 /// What the answers add up to.
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct Score {
-    pub(crate) correct: u32,
-    pub(crate) answered: u32,
+pub struct Score {
+    pub correct: u32,
+    pub answered: u32,
     /// One-sided probability of at least this many right answers from guessing.
-    pub(crate) p_value: f64,
+    pub p_value: f64,
     /// Wilson 95 % interval for the hit rate, as proportions.
-    pub(crate) ci_low: f64,
-    pub(crate) ci_high: f64,
+    pub ci_low: f64,
+    pub ci_high: f64,
 }
 
 /// The two sides of one excerpt, measured as BS.1770 integrated loudness.
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct LevelCheck {
-    pub(crate) index: u32,
-    pub(crate) excerpt_start: usize,
-    pub(crate) original_lufs: f64,
-    pub(crate) generated_lufs: f64,
+pub struct LevelCheck {
+    pub index: u32,
+    pub excerpt_start: usize,
+    pub original_lufs: f64,
+    pub generated_lufs: f64,
     /// `generated - original`: positive when the generated side is louder.
-    pub(crate) delta_db: f64,
+    pub delta_db: f64,
 }
 
 impl LevelCheck {
@@ -229,11 +229,7 @@ impl LevelCheck {
 
 /// Measure one excerpt on both sides. A silent side gives `-inf` and a `delta_db` that is
 /// not finite, which the gate treats as a failed measurement rather than a match.
-pub(crate) fn measure_level(
-    trial: &Trial,
-    original: &[&[f32]],
-    generated: &[&[f32]],
-) -> LevelCheck {
+pub fn measure_level(trial: &Trial, original: &[&[f32]], generated: &[&[f32]]) -> LevelCheck {
     let original_lufs = loudness::integrated(original);
     let generated_lufs = loudness::integrated(generated);
     LevelCheck {
@@ -251,7 +247,7 @@ pub(crate) fn levels_are_matched(levels: &[LevelCheck]) -> bool {
 }
 
 /// The 0.5 dB gate the run must pass before its score means anything.
-pub(crate) fn level_gate(levels: &[LevelCheck]) -> Result<()> {
+pub fn level_gate(levels: &[LevelCheck]) -> Result<()> {
     if levels.is_empty() {
         bail!("no excerpt was level-checked, so the sides cannot be compared");
     }
@@ -279,7 +275,7 @@ pub(crate) fn level_gate(levels: &[LevelCheck]) -> Result<()> {
 }
 
 /// The largest difference in the list, for the line the report quotes.
-pub(crate) fn worst_level_diff(levels: &[LevelCheck]) -> Option<f64> {
+pub fn worst_level_diff(levels: &[LevelCheck]) -> Option<f64> {
     levels
         .iter()
         .filter(|check| check.is_measurable())
@@ -288,16 +284,16 @@ pub(crate) fn worst_level_diff(levels: &[LevelCheck]) -> Option<f64> {
 }
 
 /// What one report says about the run.
-pub(crate) struct ReportMeta<'a> {
-    pub(crate) file: &'a str,
-    pub(crate) device: &'a str,
-    pub(crate) model: &'a str,
-    pub(crate) sample_rate: u32,
+pub struct ReportMeta<'a> {
+    pub file: &'a str,
+    pub device: &'a str,
+    pub model: &'a str,
+    pub sample_rate: u32,
 }
 
 /// The Markdown report: the seed to replay, the measured level match, every trial with its
 /// answer and the truth, and the score.
-pub(crate) fn markdown(meta: &ReportMeta<'_>, plan: &Plan, levels: &[LevelCheck]) -> String {
+pub fn markdown(meta: &ReportMeta<'_>, plan: &Plan, levels: &[LevelCheck]) -> String {
     let mut text = String::new();
     text.push_str("# Blind A/B report\n\n");
     text.push_str("| field | value |\n|---|---|\n");
@@ -408,7 +404,7 @@ pub(crate) fn markdown(meta: &ReportMeta<'_>, plan: &Plan, levels: &[LevelCheck]
 }
 
 /// What one line of operator input means.
-pub(crate) fn parse_answer(line: &str) -> Option<Position> {
+pub fn parse_answer(line: &str) -> Option<Position> {
     match line.trim().to_ascii_lowercase().as_str() {
         "1" | "first" => Some(Position::First),
         "2" | "second" => Some(Position::Second),
@@ -417,7 +413,7 @@ pub(crate) fn parse_answer(line: &str) -> Option<Position> {
 }
 
 /// The p-value as a reader can compare it: four decimals until that loses the magnitude.
-pub(crate) fn p_label(p_value: f64) -> String {
+pub fn p_label(p_value: f64) -> String {
     match p_value >= 1e-4 {
         true => format!("{p_value:.4}"),
         false => format!("{p_value:.2e}"),

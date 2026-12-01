@@ -50,7 +50,7 @@ jobs:
         run: cargo fmt --all --check
 
       - name: Clippy
-        run: cargo clippy --workspace --all-targets -- -D warnings
+        run: cargo clippy --workspace --all-targets --features test-support -- -D warnings
 
       # The tests are the evidence that the port matches scipy; run them after lint so
       # a style failure does not hide a numeric one, and with the fixtures present so
@@ -58,7 +58,7 @@ jobs:
       - name: Test
         run: |
           test -f tools/fixtures/out/manifest.json
-          cargo test --workspace --all-targets
+          cargo test --workspace --all-targets --features test-support
 
       # README quotes the test total, so a stale number is drift like any other. It
       # runs here rather than in the docs job because `--list` links the workspace,
@@ -95,12 +95,12 @@ jobs:
         run: cargo fmt --all --check
 
       - name: Clippy
-        run: cargo clippy --workspace --all-targets -- -D warnings
+        run: cargo clippy --workspace --all-targets --features test-support -- -D warnings
 
       - name: Test
         run: |
           test -f tools/fixtures/out/manifest.json
-          cargo test --workspace --all-targets
+          cargo test --workspace --all-targets --features test-support
 
   python-tools:
     name: spike tooling parses
@@ -171,12 +171,12 @@ jobs:
       # portable modules' tests run, and the Python sidecar is exercised against its
       # fake worker. This is the Windows half of "the core is portable".
       - name: Clippy
-        run: cargo clippy --workspace --all-targets -- -D warnings
+        run: cargo clippy --workspace --all-targets --features test-support -- -D warnings
 
       - name: Test
         run: |
           if (-not (Test-Path tools/fixtures/out/manifest.json)) { throw "fixtures missing" }
-          cargo test --workspace --all-targets
+          cargo test --workspace --all-targets --features test-support
 
   deny:
     name: licences and advisories

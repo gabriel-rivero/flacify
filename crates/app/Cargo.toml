@@ -7,9 +7,17 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[lib]
+name = "flacify"
+path = "src/lib.rs"
+
 [[bin]]
 name = "flacify"
 path = "src/main.rs"
+
+[features]
+# Lets a test in the binary reach the helpers the library gates behind `cfg(test)`.
+test-support = []
 
 [dependencies]
 flacify-core.workspace = true

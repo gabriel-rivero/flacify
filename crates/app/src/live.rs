@@ -181,7 +181,7 @@ impl Stats {
 /// without a lock or `unsafe`; the frame index carries the ordering that makes it sound.
 /// The sink's capture ring is the same primitive with the opposite write policy: it drops
 /// a block it cannot fit rather than waiting, because a capture callback may not wait.
-pub(crate) struct Ring {
+pub struct Ring {
     samples: Vec<AtomicU32>,
     /// Frames the ring holds.
     capacity: usize,
@@ -192,7 +192,7 @@ pub(crate) struct Ring {
 }
 
 impl Ring {
-    pub(crate) fn new(capacity: usize, channels: usize) -> Self {
+    pub fn new(capacity: usize, channels: usize) -> Self {
         Self {
             samples: (0..capacity * channels)
                 .map(|_| AtomicU32::new(0))

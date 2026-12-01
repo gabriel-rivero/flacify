@@ -218,9 +218,10 @@ impl Paths {
         Ok(Paths { root })
     }
 
-    /// A root for tests, without touching the environment.
-    #[cfg(test)]
-    pub(crate) fn at(root: impl Into<PathBuf>) -> Paths {
+    /// A root for tests, without touching the environment. Always compiled because the
+    /// binary's test target calls it and links this library without `cfg(test)`.
+    #[cfg_attr(not(any(test, feature = "test-support")), allow(dead_code))]
+    pub fn at(root: impl Into<PathBuf>) -> Paths {
         Paths { root: root.into() }
     }
 
@@ -314,7 +315,7 @@ impl Paths {
         self.python_dir().join(STEP_RECEIPT)
     }
 
-    pub(crate) fn wheels_receipt(&self) -> PathBuf {
+    pub fn wheels_receipt(&self) -> PathBuf {
         self.venv_dir().join(STEP_RECEIPT)
     }
 
@@ -484,7 +485,7 @@ fn step_root(id: &str, paths: &Paths) -> PathBuf {
 
 /// Total size of the regular files under `path`, ignoring symlinks (which can point
 /// outside the tree and, on a bad day, loop).
-pub(crate) fn dir_size(path: &Path) -> u64 {
+pub fn dir_size(path: &Path) -> u64 {
     let Ok(entries) = fs::read_dir(path) else {
         return 0;
     };

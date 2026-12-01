@@ -152,7 +152,7 @@ impl Controls {
 
 /// The A/B switch's position and how far it moves per frame.
 #[derive(Clone, Copy)]
-pub(crate) struct Ramp {
+pub struct Ramp {
     /// 0.0 plays the dry side, 1.0 the wet one.
     pub(crate) value: f32,
     /// Change per frame, from [`RAMP_SECS`].

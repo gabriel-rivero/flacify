@@ -5,35 +5,25 @@
 //! sidecar the app installs and owns (ADR-010), and [`session`] keeps that sidecar alive
 //! for the life of the app so a second file does not load it again.
 
-mod ab;
-mod batch;
-mod cache;
+pub use flacify::alloc_counter;
+
+#[cfg(test)]
+#[global_allocator]
+static ALLOCATOR: alloc_counter::Counting = alloc_counter::Counting;
+
+// The engine lives in the library half of the package so a second front end can call it.
+// Re-exported here so the binary's own `crate::device`, `crate::session`, … still resolve.
+pub use flacify::{
+    ab, batch, cache, decode, device, flac, frontier, limit, live, loudness, player, playlist,
+    process, render, render_status, segments, session, setup, sink, source, spectrum, splice, wav,
+    waveform, youtube,
+};
+
 mod cli;
 mod commands;
-mod decode;
-mod device;
 mod diagnose;
 mod first_run;
-mod flac;
-mod frontier;
-mod limit;
-mod live;
-mod loudness;
-mod player;
-mod playlist;
-mod process;
-mod render;
-mod render_status;
-mod segments;
-mod session;
-mod setup;
-mod sink;
-mod source;
-mod spectrum;
-mod splice;
 mod ui;
-mod wav;
-mod youtube;
 
 use anyhow::Result;
 use clap::Parser;
@@ -106,59 +96,3 @@ fn main() -> Result<()> {
         }
     }
 }
-
-/// Counts allocations on the calling thread. Exists so a test can pin the audio
-/// callback's no-allocation guarantee instead of restating it in a comment.
-#[cfg(test)]
-mod alloc_counter {
-    use std::alloc::{GlobalAlloc, Layout, System};
-    use std::cell::Cell;
-
-    thread_local! {
-        /// `Some(bytes)` while a measurement is armed on this thread.
-        static ALLOCATED: Cell<Option<usize>> = const { Cell::new(None) };
-    }
-
-    pub struct Counting;
-
-    // SAFETY: every method forwards to `System`, which is the allocator these tests would
-    // otherwise use; the counter is bookkeeping that never touches the returned pointer.
-    unsafe impl GlobalAlloc for Counting {
-        unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-            add(layout.size());
-            unsafe { System.alloc(layout) }
-        }
-
-        unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-            unsafe { System.dealloc(ptr, layout) }
-        }
-
-        unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
-            // A realloc moves the allocation, so count the new bytes rather than the
-            // difference: only "did it allocate anything" is asked of this number.
-            add(new_size);
-            unsafe { System.realloc(ptr, layout, new_size) }
-        }
-    }
-
-    fn add(bytes: usize) {
-        // `try_with`: an allocation during thread teardown must not panic in the allocator.
-        let _ = ALLOCATED.try_with(|count| {
-            if let Some(total) = count.get() {
-                count.set(Some(total + bytes));
-            }
-        });
-    }
-
-    /// The bytes `body` allocated on this thread, with its result.
-    pub fn measure<T>(body: impl FnOnce() -> T) -> (T, usize) {
-        ALLOCATED.with(|total| total.set(Some(0)));
-        let value = body();
-        let bytes = ALLOCATED.with(|total| total.replace(None)).unwrap_or(0);
-        (value, bytes)
-    }
-}
-
-#[cfg(test)]
-#[global_allocator]
-static ALLOCATOR: alloc_counter::Counting = alloc_counter::Counting;

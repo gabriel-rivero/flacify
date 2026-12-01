@@ -20,26 +20,14 @@ use crate::playlist;
 use crate::process::Cancel;
 use crate::render_status::RenderStatus;
 use crate::segments::Resident;
-use crate::session::{needs_setup, LivePlayback, Playback, SegmentView, Session, SinkRoute};
+use crate::session::{
+    needs_setup, LivePlayback, Playback, SegmentView, Session, SinkRoute, TrackInfo,
+};
 use crate::setup;
 use crate::sink::{CaptureState, SILENT_HINT};
 use crate::source::SecondPeaks;
 use crate::spectrum;
 use crate::youtube;
-
-/// What the window needs to know about the track, none of it expensive.
-pub struct TrackInfo {
-    /// File name, always present, used when there are no tags.
-    pub name: String,
-    pub title: Option<String>,
-    pub artist: Option<String>,
-    pub cutoff_hz: u32,
-    pub audio_secs: f64,
-    pub device: String,
-    pub from_cache: bool,
-    /// Loudness gain applied to the generated side, for the status line.
-    pub gain_db: f64,
-}
 
 /// A remote entry being fetched on its own thread, so the window never blocks on yt-dlp.
 struct PendingFetch {
@@ -128,9 +116,6 @@ pub struct PlayerApp {
     pending_queue: Option<PendingQueue>,
 }
 
-/// No more waveform bars than this; a pixel is narrower than a bar worth drawing.
-const WAVEFORM_MAX_BARS: usize = 512;
-
 /// How long a loaded renderer may take to reach the prebuffer before the window starts on
 /// the original anyway. It applies only once the model has finished loading: a cold load is
 /// not slowness, and waiting on it is what the product promises.
@@ -185,7 +170,7 @@ impl PlayerApp {
     pub fn new(session: Session, playback: Playback) -> Self {
         let engine = playback.engine;
         let segments = playback.segments;
-        let (waveform, waveform_bar_frames) = waveform_for(
+        let (waveform, waveform_bar_frames) = crate::waveform::for_playback(
             engine.controls.frames,
             engine.device_channels,
             engine.device_rate,
@@ -270,7 +255,7 @@ impl PlayerApp {
             None => self.engine.device_rate as usize,
         };
         self.prebuffer_frames = (self.engine.device_rate as usize).saturating_mul(2);
-        let (waveform, bar_frames) = waveform_for(
+        let (waveform, bar_frames) = crate::waveform::for_playback(
             self.engine.controls.frames,
             self.engine.device_channels,
             self.engine.device_rate,
@@ -1426,122 +1411,12 @@ fn frequency_at(fraction: f32, sample_rate: f32) -> f32 {
     low * (nyquist / low).powf(fraction.clamp(0.0, 1.0))
 }
 
-/// Per-bar RMS of an interleaved buffer, normalized to its loudest bar.
-///
-/// Bars are at least one second long, and there are never more bars than `max_bars`, so a
-/// very long track loses per-second detail rather than drawing sub-pixel bars. Returns the
-/// bars and the number of frames each one covers.
-fn waveform_bars(
-    interleaved: &[f32],
-    channels: usize,
-    sample_rate: u32,
-    max_bars: usize,
-) -> (Vec<f32>, usize) {
-    let channels = channels.max(1);
-    let rate = sample_rate.max(1) as usize;
-    let frames = interleaved.len() / channels;
-    if frames == 0 || max_bars == 0 {
-        return (Vec::new(), rate);
-    }
-    let bar_frames = rate.max(frames.div_ceil(max_bars)).max(1);
-    let bars = frames.div_ceil(bar_frames);
-    let mut out = Vec::with_capacity(bars);
-    for bar in 0..bars {
-        let start = bar * bar_frames;
-        let end = ((bar + 1) * bar_frames).min(frames);
-        let mut sum = 0.0f64;
-        for frame in start..end {
-            let base = frame * channels;
-            for channel in 0..channels {
-                let sample = f64::from(interleaved[base + channel]);
-                sum += sample * sample;
-            }
-        }
-        let count = (end - start) * channels;
-        out.push((sum / count.max(1) as f64).sqrt() as f32);
-    }
-    normalize(&mut out);
-    (out, bar_frames)
-}
-
-/// Scale the bars so the loudest is 1.0; silence stays silence rather than being amplified.
-fn normalize(bars: &mut [f32]) {
-    let peak = bars.iter().copied().fold(0.0f32, f32::max);
-    if peak > 1e-6 {
-        for value in bars.iter_mut() {
-            *value = (*value / peak).clamp(0.0, 1.0);
-        }
-    }
-}
-
-/// The waveform for one playback: the source tier's peaks when the track plays as
-/// segments, the whole-track buffer otherwise.
-fn waveform_for(
-    frames: usize,
-    channels: usize,
-    sample_rate: u32,
-    original: &[f32],
-    peaks: &[SecondPeaks],
-) -> (Vec<f32>, usize) {
-    if peaks.is_empty() {
-        return waveform_bars(original, channels, sample_rate, WAVEFORM_MAX_BARS);
-    }
-    waveform_bars_from_peaks(peaks, frames, sample_rate, WAVEFORM_MAX_BARS)
-}
-
 /// The peaks a segmented playback carries; empty on the whole-track paths.
 fn peaks_of(segments: Option<&SegmentView>) -> &[SecondPeaks] {
     match segments {
         Some(segments) => &segments.peaks,
         None => &[],
     }
-}
-
-/// Per-bar RMS from the source tier's one-second peaks, normalized to its loudest bar.
-///
-/// The segmented path's replacement for [`waveform_bars`]: two numbers per second
-/// instead of the whole track, on the same bar grid, with each bar weighting the seconds
-/// it covers. The tier measures one peak per [`flacify_core::SAMPLE_RATE`] frames.
-fn waveform_bars_from_peaks(
-    peaks: &[SecondPeaks],
-    frames: usize,
-    sample_rate: u32,
-    max_bars: usize,
-) -> (Vec<f32>, usize) {
-    let rate = sample_rate.max(1) as usize;
-    if frames == 0 || max_bars == 0 || peaks.is_empty() {
-        return (Vec::new(), rate);
-    }
-    let peak_frames = flacify_core::SAMPLE_RATE as usize;
-    let bar_frames = rate.max(frames.div_ceil(max_bars)).max(1);
-    let bars = frames.div_ceil(bar_frames);
-    let mut out = Vec::with_capacity(bars);
-    for bar in 0..bars {
-        let start = bar * bar_frames;
-        let end = ((bar + 1) * bar_frames).min(frames);
-        let first = start / peak_frames;
-        let last = ((end - 1) / peak_frames).min(peaks.len() - 1);
-        let mut energy = 0.0f64;
-        let mut covered = 0.0f64;
-        for (index, peak) in peaks.iter().enumerate().take(last + 1).skip(first) {
-            let second_start = index * peak_frames;
-            let second_end = second_start.saturating_add(peak_frames).min(frames);
-            let overlap = end.min(second_end).saturating_sub(start.max(second_start)) as f64;
-            if overlap <= 0.0 {
-                continue;
-            }
-            let left = f64::from(peak.left_rms);
-            let right = f64::from(peak.right_rms);
-            energy += overlap * (left * left + right * right) / 2.0;
-            covered += overlap;
-        }
-        out.push(match covered > 0.0 {
-            true => (energy / covered).sqrt() as f32,
-            false => 0.0,
-        });
-    }
-    normalize(&mut out);
-    (out, bar_frames)
 }
 
 /// `spectrum::WINDOW` frames of interleaved stereo around `centre`, if the frontier has
@@ -1927,172 +1802,6 @@ pub fn run_empty(paths: setup::Paths, splice: bool) -> eframe::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn given_quiet_then_loud_audio_when_analysed_then_the_bars_follow_it() {
-        // Four seconds of stereo: -20 dBFS for two seconds, then -6 dBFS.
-        let mut buffer = Vec::with_capacity(48_000 * 4 * 2);
-        for frame in 0..48_000 * 4 {
-            let amplitude = if frame < 48_000 * 2 { 0.1 } else { 0.5 };
-            buffer.push(amplitude);
-            buffer.push(amplitude);
-        }
-        let (bars, bar_frames) = waveform_bars(&buffer, 2, 48_000, WAVEFORM_MAX_BARS);
-        assert_eq!(bar_frames, 48_000, "one bar per second");
-        assert_eq!(bars.len(), 4);
-        assert!((bars[0] - 0.2).abs() < 1e-3, "{}", bars[0]);
-        assert!((bars[3] - 1.0).abs() < 1e-3, "{}", bars[3]);
-        assert_eq!(bars[0], bars[1]);
-        assert_eq!(bars[2], bars[3]);
-    }
-
-    #[test]
-    fn given_more_seconds_than_bars_when_analysed_then_bars_do_not_exceed_the_cap() {
-        // Ten minutes of silence: 600 one-second bars is more than the width can show,
-        // so each bar has to cover several seconds instead of overlapping its neighbour.
-        let frames = 600 * 48_000;
-        let buffer = vec![0.0f32; frames * 2];
-        let (bars, bar_frames) = waveform_bars(&buffer, 2, 48_000, 100);
-        assert_eq!(bars.len(), 100);
-        assert!(bar_frames >= 6 * 48_000, "{bar_frames}");
-    }
-
-    #[test]
-    fn given_silence_when_analysed_then_the_peak_is_not_amplified_into_noise() {
-        let buffer = vec![0.0f32; 48_000 * 2];
-        let (bars, _) = waveform_bars(&buffer, 2, 48_000, WAVEFORM_MAX_BARS);
-        assert_eq!(bars.len(), 1);
-        assert_eq!(bars[0], 0.0);
-    }
-
-    #[test]
-    fn given_no_frames_when_analysed_then_there_are_no_bars() {
-        let (bars, bar_frames) = waveform_bars(&[], 2, 44_100, WAVEFORM_MAX_BARS);
-        assert!(bars.is_empty());
-        assert_eq!(bar_frames, 44_100);
-    }
-
-    /// Planar stereo whose amplitude changes once per second, the layout the source tier
-    /// measures its peaks from.
-    fn stepped_planar(amplitudes: &[f32], frames: usize) -> Vec<f32> {
-        let mut planar = Vec::with_capacity(frames * 2);
-        for _ in 0..2 {
-            for frame in 0..frames {
-                planar.push(amplitudes[(frame / 48_000).min(amplitudes.len() - 1)]);
-            }
-        }
-        planar
-    }
-
-    /// The interleaved form of [`stepped_planar`], which is what the mixer and the
-    /// whole-buffer waveform read.
-    fn stepped_interleaved(planar: &[f32], frames: usize) -> Vec<f32> {
-        let mut out = Vec::with_capacity(frames * 2);
-        for frame in 0..frames {
-            out.push(planar[frame]);
-            out.push(planar[frames + frame]);
-        }
-        out
-    }
-
-    #[test]
-    fn given_peaks_measured_from_a_stepped_track_when_the_waveform_is_built_then_it_matches_the_whole_buffer(
-    ) {
-        let frames = 48_000 * 4;
-        let planar = stepped_planar(&[0.1, 0.1, 0.5, 0.5], frames);
-        let buffer = stepped_interleaved(&planar, frames);
-        let peaks = crate::source::second_peaks(&planar, frames);
-        let (from_peaks, peak_bar_frames) =
-            waveform_bars_from_peaks(&peaks, frames, 48_000, WAVEFORM_MAX_BARS);
-        let (from_samples, sample_bar_frames) =
-            waveform_bars(&buffer, 2, 48_000, WAVEFORM_MAX_BARS);
-        assert_eq!(peak_bar_frames, sample_bar_frames);
-        assert_eq!(from_peaks.len(), 4, "one bar per second of the track");
-        assert_eq!(from_peaks.len(), from_samples.len());
-        for (peak, sample) in from_peaks.iter().zip(&from_samples) {
-            assert!((peak - sample).abs() < 1e-6, "{peak} against {sample}");
-        }
-    }
-
-    #[test]
-    fn given_bars_that_do_not_end_on_a_second_when_built_from_peaks_then_they_match_the_sample_bars(
-    ) {
-        // 10.5 seconds and seven bars: each bar is 72 000 frames, so most of them straddle
-        // a second boundary and the weighting is what makes them agree.
-        let frames = 48_000 * 10 + 24_000;
-        let planar = stepped_planar(
-            &[0.2, 0.4, 0.1, 0.8, 0.05, 0.6, 0.3, 0.9, 0.15, 0.7, 0.5],
-            frames,
-        );
-        let buffer = stepped_interleaved(&planar, frames);
-        let peaks = crate::source::second_peaks(&planar, frames);
-        let (from_peaks, peak_bar_frames) = waveform_bars_from_peaks(&peaks, frames, 48_000, 7);
-        let (from_samples, sample_bar_frames) = waveform_bars(&buffer, 2, 48_000, 7);
-        assert_eq!(peak_bar_frames, 72_000);
-        assert_eq!(sample_bar_frames, peak_bar_frames);
-        assert_eq!(from_peaks.len(), 7);
-        assert_eq!(from_peaks.len(), from_samples.len());
-        for (peak, sample) in from_peaks.iter().zip(&from_samples) {
-            assert!((peak - sample).abs() < 1e-5, "{peak} against {sample}");
-        }
-    }
-
-    #[test]
-    fn given_a_segmented_playback_when_the_waveform_is_built_then_it_reads_the_peaks_not_the_buffer(
-    ) {
-        let frames = 48_000 * 2;
-        let planar = stepped_planar(&[0.25, 0.5], frames);
-        let peaks = crate::source::second_peaks(&planar, frames);
-        // No whole-track buffer: this is the state a cache hit is in.
-        let (bars, bar_frames) = waveform_for(frames, 2, 48_000, &[], &peaks);
-        assert_eq!(bar_frames, 48_000);
-        assert_eq!(bars.len(), 2);
-        assert!((bars[0] - 0.5).abs() < 1e-6, "{}", bars[0]);
-        assert!((bars[1] - 1.0).abs() < 1e-6, "{}", bars[1]);
-    }
-
-    #[test]
-    fn given_no_peaks_when_the_waveform_is_built_then_it_reads_the_whole_buffer() {
-        let frames = 48_000;
-        let planar = stepped_planar(&[0.5], frames);
-        let buffer = stepped_interleaved(&planar, frames);
-        let (bars, bar_frames) = waveform_for(frames, 2, 48_000, &buffer, &[]);
-        assert_eq!(bar_frames, 48_000);
-        assert_eq!(bars.len(), 1);
-        assert!((bars[0] - 1.0).abs() < 1e-6, "{}", bars[0]);
-    }
-
-    #[test]
-    fn given_no_peaks_when_the_peaks_waveform_is_built_then_there_are_no_bars() {
-        let (bars, bar_frames) = waveform_bars_from_peaks(&[], 48_000, 44_100, WAVEFORM_MAX_BARS);
-        assert!(bars.is_empty());
-        assert_eq!(bar_frames, 44_100);
-    }
-
-    #[test]
-    fn given_an_hour_of_peaks_when_the_waveform_is_built_then_it_allocates_the_bars_not_the_track()
-    {
-        let peaks = vec![
-            SecondPeaks {
-                left_rms: 0.25,
-                right_rms: 0.25,
-            };
-            3_600
-        ];
-        let frames = 3_600 * 48_000;
-        let ((bars, _bar_frames), allocated) = crate::alloc_counter::measure(|| {
-            waveform_bars_from_peaks(&peaks, frames, 48_000, WAVEFORM_MAX_BARS)
-        });
-        let whole_track = frames * 2 * std::mem::size_of::<f32>();
-        println!("waveform from an hour of peaks: {allocated} bytes, track is {whole_track} bytes");
-        assert_eq!(bars.len(), WAVEFORM_MAX_BARS);
-        assert!(
-            allocated <= WAVEFORM_MAX_BARS * std::mem::size_of::<f32>(),
-            "{allocated} bytes for {} bars",
-            bars.len()
-        );
-        assert!(allocated * 10_000 < whole_track);
-    }
 
     /// Planar stereo holding `hz` in both planes, the layout a resident segment has.
     fn tone_planes(hz: f32, frames: usize, amplitude: f32) -> Vec<f32> {

@@ -31,7 +31,6 @@ use crate::segments;
 use crate::setup;
 use crate::sink::{self, SinkStats};
 use crate::source;
-use crate::ui::TrackInfo;
 
 /// The parts that survive one file: the worker, the cache, and the render settings.
 pub struct Session {
@@ -56,6 +55,20 @@ impl std::fmt::Display for NeedsSetup {
 }
 
 impl std::error::Error for NeedsSetup {}
+
+/// What the window needs to know about the track, none of it expensive.
+pub struct TrackInfo {
+    /// File name, always present, used when there are no tags.
+    pub name: String,
+    pub title: Option<String>,
+    pub artist: Option<String>,
+    pub cutoff_hz: u32,
+    pub audio_secs: f64,
+    pub device: String,
+    pub from_cache: bool,
+    /// Loudness gain applied to the generated side, for the status line.
+    pub gain_db: f64,
+}
 
 /// The file a playback belongs to: where it lives, the name the window shows, and its tags.
 struct FileInfo {
@@ -133,7 +146,7 @@ pub struct SinkRoute {
     pub stats: Arc<SinkStats>,
     /// Set to end the capture feed at its next read, so dropping playback does not leave a
     /// thread waiting on a device.
-    pub(crate) stop: Arc<AtomicBool>,
+    pub stop: Arc<AtomicBool>,
 }
 
 /// Everything one file owns. Dropping it is not enough to stop the render, because the
@@ -152,7 +165,7 @@ pub struct Playback {
     /// this instead of a whole-track buffer.
     pub segments: Option<SegmentView>,
     /// Present when a background renderer is running for this file.
-    pub(crate) cancel: Option<Arc<AtomicBool>>,
+    pub cancel: Option<Arc<AtomicBool>>,
 }
 
 impl Playback {

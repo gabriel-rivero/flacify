@@ -545,12 +545,7 @@ impl CaptureFeed {
 /// No allocation, no lock, no wait. A block that does not fit is truncated rather than
 /// overwriting audio the read has not consumed, and the frames are counted so the panel
 /// says so instead of a latency that grows until the ring tears.
-pub(crate) fn write_capture(
-    ring: &live::Ring,
-    head: &AtomicUsize,
-    stats: &SinkStats,
-    block: &[f32],
-) {
+pub fn write_capture(ring: &live::Ring, head: &AtomicUsize, stats: &SinkStats, block: &[f32]) {
     let frames = block.len() / CHANNELS;
     if frames == 0 {
         return;

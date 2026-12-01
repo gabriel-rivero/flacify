@@ -1662,7 +1662,7 @@ fn clear(path: &Path) -> Result<()> {
 }
 
 /// Unix seconds, for `created_at` and `last_used` in the manifests.
-pub(crate) fn now() -> u64 {
+pub fn now() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |elapsed| elapsed.as_secs())

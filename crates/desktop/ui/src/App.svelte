@@ -9,6 +9,7 @@
   import LocalView from "./LocalView.svelte";
   import BrowseView from "./BrowseView.svelte";
   import Transport from "./Transport.svelte";
+  import InstallModal from "./InstallModal.svelte";
 
   type View = "local" | "youtube" | "now";
 
@@ -18,6 +19,21 @@
   let problems: string[] = $state([]);
   let remote: Remote[] = $state([]);
   let query: string = $state("");
+  // The install prompt, when a click needed something that is not on disk yet.
+  let install: "model" | "url" | null = $state(null);
+  // What to run once the install finishes, so the click is not lost: the user asked to
+  // play or browse, and finishing the download should do what they asked.
+  let afterInstall: (() => void) | null = null;
+
+  /// A failed call that needs the model opens the modal instead of just saying so.
+  function wantsModel(message: string): boolean {
+    return message.includes("model is not installed");
+  }
+
+  /// The same, for the one tool a URL needs.
+  function wantsYtDlp(message: string): boolean {
+    return message.includes("yt-dlp is not installed");
+  }
   let busy: string | null = $state(null);
   let notice: string | null = $state(null);
   let state: PlayerState = $state({
@@ -106,7 +122,14 @@
       });
       view = "now";
     } catch (error) {
-      notice = String(error);
+      const message = String(error);
+      if (wantsModel(message)) {
+        afterInstall = () => void playTrack(index);
+        install = "model";
+        notice = null;
+        return;
+      }
+      notice = message;
     }
   }
 
@@ -117,7 +140,18 @@
       view = "now";
       notice = null;
     } catch (error) {
-      notice = String(error);
+      const message = String(error);
+      if (wantsYtDlp(message)) {
+        afterInstall = () => void playRemote(item);
+        install = "url";
+        notice = null;
+      } else if (wantsModel(message)) {
+        afterInstall = () => void playRemote(item);
+        install = "model";
+        notice = null;
+      } else {
+        notice = message;
+      }
     } finally {
       busy = null;
     }
@@ -132,7 +166,14 @@
       view = "youtube";
       notice = null;
     } catch (error) {
-      notice = String(error);
+      const message = String(error);
+      if (wantsYtDlp(message)) {
+        afterInstall = () => void runSearch();
+        install = "url";
+        notice = null;
+      } else {
+        notice = message;
+      }
     } finally {
       busy = null;
     }
@@ -144,10 +185,25 @@
       remote = await invoke<Remote[]>("youtube_home", { label: label ?? null });
       notice = null;
     } catch (error) {
-      notice = String(error);
+      const message = String(error);
+      if (wantsYtDlp(message)) {
+        afterInstall = () => void loadHome(label);
+        install = "url";
+        notice = null;
+      } else {
+        notice = message;
+      }
     } finally {
       busy = null;
     }
+  }
+
+  /// Run whatever the blocked click was, now that the install finished.
+  function installed() {
+    const next = afterInstall;
+    afterInstall = null;
+    install = null;
+    next?.();
   }
 
   async function control(command: "play" | "pause") {
@@ -177,6 +233,15 @@
   onMount(() => {
     void loadConfig();
     void loadSurfaces();
+    // `FLACIFY_PROMPT` opens a prompt on start, so the modal can be checked on a machine
+    // where a synthetic click never reaches the webview.
+    void invoke<string | null>("startup_prompt")
+      .then((asked) => {
+        if (asked === "model" || asked === "url") install = asked;
+      })
+      .catch(() => {
+        // A missing prompt is the normal case; nothing to report.
+      });
     let stop: (() => void) | undefined;
     void listen<PlayerState>("state", (event) => {
       state = { ...empty(), ...event.payload };
@@ -237,6 +302,14 @@
 
   <Transport {state} onPlay={() => control("play")} onPause={() => control("pause")} onSeek={seek} onEnhanced={setEnhanced} />
 </div>
+
+{#if install}
+  <InstallModal
+    kind={install}
+    onClose={() => (install = null)}
+    onInstalled={installed}
+  />
+{/if}
 
 <style>
   .shell {

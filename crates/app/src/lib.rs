@@ -13,6 +13,7 @@ pub mod decode;
 pub mod device;
 pub mod flac;
 pub mod frontier;
+pub mod install;
 pub mod library;
 pub mod limit;
 pub mod live;

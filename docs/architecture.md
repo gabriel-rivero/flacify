@@ -337,6 +337,7 @@ surface lives in the library, so a second front end can call `Session`, `AudioEn
 | `source.rs` | the source tier: one sequential pass writes 48 kHz stereo FLAC segments |
 | `cache.rs` | the render cache: keys, manifests, eviction, claims |
 | `config.rs` | the settings file: the library folder, the volume, the window size |
+| `install.rs` | provisioning with no window: the plan, its progress and its cancel, as events |
 | `library.rs` | the local index: a folder walked into tagged rows, rescanned by mtime |
 | `frontier.rs` | the render frontier: audio that exists, published one second at a time |
 | `render_status.rs` | what the background render is doing, in a form the window reads |

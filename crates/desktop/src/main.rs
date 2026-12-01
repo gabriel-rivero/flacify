@@ -31,6 +31,8 @@ struct App {
     playback: Option<Playback>,
     queue: Option<Queue>,
     error: Option<String>,
+    /// An install in progress, so a second request joins it instead of starting another.
+    install: Option<flacify::install::Running>,
 }
 
 impl App {
@@ -45,6 +47,7 @@ impl App {
             playback: None,
             queue: None,
             error: None,
+            install: None,
         })
     }
 }
@@ -408,6 +411,194 @@ fn seek(app: State<Shared>, seconds: f64) -> Result<(), String> {
     Ok(())
 }
 
+/// Whether a prompt should be open when the window starts.
+///
+/// Driven by `FLACIFY_PROMPT`, so the modal can be checked on a machine where a synthetic
+/// click never reaches the webview. Absent that, the window opens quiet: a local-only user
+/// must not meet a prompt for a tool only a URL needs.
+#[tauri::command]
+fn startup_prompt() -> Option<String> {
+    match std::env::var("FLACIFY_PROMPT").ok()?.as_str() {
+        "model" => Some("model".to_string()),
+        "url" => Some("url".to_string()),
+        _ => None,
+    }
+}
+
+/// What one of the two install prompts would cost, before it starts.
+#[derive(Serialize)]
+struct InstallPlan {
+    /// Which prompt this is: the model, or only the URL tool.
+    request: &'static str,
+    steps: Vec<InstallStep>,
+    bytes: u64,
+    /// Whether the prompt is needed at all, so the window only asks when it must.
+    needed: bool,
+}
+
+#[derive(Serialize)]
+struct InstallStep {
+    label: String,
+    bytes: u64,
+    done: bool,
+}
+
+/// What the window needs to decide whether to show the modal and what to say on it.
+#[tauri::command]
+fn install_plan(app: State<Shared>, kind: String) -> Result<InstallPlan, String> {
+    let app = app
+        .lock()
+        .map_err(|_| "the app lock is poisoned".to_string())?;
+    let request = match kind.as_str() {
+        "model" => flacify::install::Request::Model,
+        "url" => flacify::install::Request::Url,
+        other => return Err(format!("{other} is not an install")),
+    };
+    let steps = flacify::install::steps(&app.paths)
+        .into_iter()
+        .filter(|step| {
+            request == flacify::install::Request::Model || step.id == flacify::setup::STEP_YTDLP
+        })
+        .map(|step| InstallStep {
+            label: step.label.to_string(),
+            bytes: step.bytes,
+            done: step.done,
+        })
+        .collect();
+    let bytes = flacify::install::steps(&app.paths)
+        .into_iter()
+        .filter(|step| !step.done)
+        .filter(|step| {
+            request == flacify::install::Request::Model || step.id == flacify::setup::STEP_YTDLP
+        })
+        .map(|step| step.bytes)
+        .sum();
+    let needed = match request {
+        flacify::install::Request::Model => !app.paths.is_ready(),
+        flacify::install::Request::Url => !flacify::install::url_ready(),
+    };
+    Ok(InstallPlan {
+        request: match request {
+            flacify::install::Request::Model => "model",
+            flacify::install::Request::Url => "url",
+        },
+        steps,
+        bytes,
+        needed,
+    })
+}
+
+/// Start an install of the model or of `yt-dlp` alone.
+///
+/// Progress arrives as `install` events, not as a return value: a 6 GB download is a
+/// stream, and the modal shows it.
+#[tauri::command]
+async fn install_start(
+    app: State<'_, Shared>,
+    handle: tauri::AppHandle,
+    kind: String,
+) -> Result<(), String> {
+    let request = match kind.as_str() {
+        "model" => flacify::install::Request::Model,
+        "url" => flacify::install::Request::Url,
+        other => return Err(format!("{other} is not an install")),
+    };
+    let paths = {
+        let app = app
+            .lock()
+            .map_err(|_| "the app lock is poisoned".to_string())?;
+        if app.install.is_some() {
+            return Err("an install is already running".to_string());
+        }
+        app.paths.clone()
+    };
+    let running = flacify::install::run(paths, request);
+    {
+        let mut app = app
+            .lock()
+            .map_err(|_| "the app lock is poisoned".to_string())?;
+        app.install = Some(running);
+    }
+    // Drain on a thread of its own: the channel is the loop, and the window must not wait.
+    let shared = (*app).clone();
+    std::thread::spawn(move || loop {
+        let event = {
+            let app = match shared.lock() {
+                Ok(app) => app,
+                Err(_) => return,
+            };
+            match app.install.as_ref().map(|running| running.events().recv()) {
+                Some(Ok(event)) => event,
+                Some(Err(_)) => flacify::install::Event::Done(Err("the installer stopped".into())),
+                None => return,
+            }
+        };
+        let finished = matches!(event, flacify::install::Event::Done(_));
+        let _ = handle.emit("install", InstallEvent::of(&event));
+        if finished {
+            if let Ok(mut app) = shared.lock() {
+                app.install = None;
+            }
+            return;
+        }
+    });
+    Ok(())
+}
+
+/// One install event, in the shape the modal draws.
+#[derive(Serialize, Clone)]
+struct InstallEvent {
+    kind: &'static str,
+    id: Option<String>,
+    label: Option<String>,
+    fraction: Option<f32>,
+    error: Option<String>,
+}
+
+impl InstallEvent {
+    fn of(event: &flacify::install::Event) -> Self {
+        match event {
+            flacify::install::Event::Planned(_) => Self {
+                kind: "planned",
+                id: None,
+                label: None,
+                fraction: None,
+                error: None,
+            },
+            flacify::install::Event::Step {
+                id,
+                label,
+                fraction,
+            } => Self {
+                kind: "step",
+                id: Some(id.clone()),
+                label: Some(label.clone()),
+                fraction: Some(*fraction),
+                error: None,
+            },
+            flacify::install::Event::Done(result) => Self {
+                kind: "done",
+                id: None,
+                label: None,
+                fraction: None,
+                error: result.as_ref().err().cloned(),
+            },
+        }
+    }
+}
+
+/// Stop a running install.
+#[tauri::command]
+fn install_cancel(app: State<Shared>) -> Result<(), String> {
+    let mut app = app
+        .lock()
+        .map_err(|_| "the app lock is poisoned".to_string())?;
+    if let Some(running) = app.install.take() {
+        running.cancel();
+    }
+    Ok(())
+}
+
 /// The artwork for one track, as a data URL.
 ///
 /// Served through a command rather than the asset protocol because the library root is
@@ -471,6 +662,40 @@ fn main() {
             std::process::exit(1);
         }
     };
+    // `--plan-test` prints what each install prompt would show, from the library the modal
+    // calls, so the sizes and the done/needed flags are checkable without a click.
+    if std::env::args().nth(1).as_deref() == Some("--plan-test") {
+        let steps = flacify::install::steps(&paths);
+        println!("model install needed: {}", !paths.is_ready());
+        for step in &steps {
+            println!(
+                "  {:<28} {:>12} bytes{}",
+                step.label,
+                step.bytes,
+                if step.done { "  (done)" } else { "" }
+            );
+        }
+        let remaining: u64 = steps
+            .iter()
+            .filter(|step| !step.done)
+            .map(|step| step.bytes)
+            .sum();
+        println!("  to download: {remaining} bytes");
+        println!("url install needed: {}", !flacify::install::url_ready());
+        for step in steps
+            .iter()
+            .filter(|step| step.id == flacify::setup::STEP_YTDLP)
+        {
+            println!(
+                "  {:<28} {:>12} bytes{}",
+                step.label,
+                step.bytes,
+                if step.done { "  (done)" } else { "" }
+            );
+        }
+        return;
+    }
+
     // `--browse-test [surface]` runs the exact call the home row makes, so the browse path
     // can be proven where synthetic clicks never reach the webview.
     if std::env::args().nth(1).as_deref() == Some("--browse-test") {
@@ -582,7 +807,11 @@ fn main() {
             toggle,
             seek,
             state,
-            artwork
+            artwork,
+            startup_prompt,
+            install_plan,
+            install_start,
+            install_cancel
         ])
         .run(tauri::generate_context!())
         .expect("the flacify window");

@@ -31,7 +31,8 @@ const STEP_WHEELS: &str = "wheels";
 const STEP_FLASHSR: &str = "flashsr";
 const STEP_WORKER: &str = "worker";
 const STEP_WEIGHTS: &str = "weights";
-const STEP_YTDLP: &str = "yt-dlp";
+/// The one step a local-only install never needs, named so a front end can request it alone.
+pub const STEP_YTDLP: &str = "yt-dlp";
 
 const HOME_ENV: &str = "FLACIFY_HOME";
 const UV_ENV: &str = "FLACIFY_UV";
@@ -303,11 +304,25 @@ impl Paths {
         })
     }
 
+    /// Whether one step of [`plan`] is done and its output is on disk.
+    ///
+    /// The same test [`is_ready`] applies to `required` steps, exported per step so an
+    /// install screen can say which work is left before it starts any of it.
+    // The state-machine test mounts this module alone, where the install screen's caller
+    // is not compiled.
+    #[cfg_attr(test, allow(dead_code))]
+    pub fn is_step_done(&self, id: &str) -> bool {
+        let state = State::load(self);
+        let uv = uv_on_disk(self);
+        state.is_done(id)
+            && step_outputs_exist(id, self, &SystemRunner::default(), uv.as_deref(), false)
+    }
+
     pub(crate) fn flashsr_script(&self) -> PathBuf {
         self.runtime_dir().join("flashsr_onnx.py")
     }
 
-    pub(crate) fn state_file(&self) -> PathBuf {
+    pub fn state_file(&self) -> PathBuf {
         self.root.join(STATE_FILE)
     }
 
@@ -593,9 +608,31 @@ pub fn ensure_cancellable(paths: &Paths, progress: Progress, cancel: &Cancel) ->
     ensure_with(paths, &SystemRunner::new(cancel.clone()), progress)
 }
 
+/// Only `yt-dlp`, which a local-only install never needed.
+///
+/// Its own entry point because it is the one step a user meets on its own: playing a URL
+/// without it should cost 24 MB, not the whole 6 GB plan.
+// The state-machine test mounts this module alone, where only `ensure_with` has a caller.
+#[cfg_attr(test, allow(dead_code))]
+pub fn ensure_ytdlp(paths: &Paths, progress: Progress, cancel: &Cancel) -> Result<()> {
+    let only = [STEP_YTDLP];
+    ensure_steps(paths, &SystemRunner::new(cancel.clone()), progress, &only)
+}
+
 /// [`ensure`] with the IO injected; `Runner` is public only so tests can fake it.
 #[doc(hidden)]
 pub fn ensure_with(paths: &Paths, runner: &dyn Runner, progress: Progress) -> Result<()> {
+    let all: Vec<&str> = plan().iter().map(|step| step.id).collect();
+    ensure_steps(paths, runner, progress, &all)
+}
+
+/// The steps named in `only`, in plan order, skipping the ones already done.
+fn ensure_steps(
+    paths: &Paths,
+    runner: &dyn Runner,
+    progress: Progress,
+    only: &[&str],
+) -> Result<()> {
     let cancel = runner.cancel();
     if cancel.is_some_and(Cancel::is_cancelled) {
         return Err(cancelled());
@@ -604,6 +641,9 @@ pub fn ensure_with(paths: &Paths, runner: &dyn Runner, progress: Progress) -> Re
     let mut uv = uv_program(paths, runner);
 
     for step in plan() {
+        if !only.contains(&step.id) {
+            continue;
+        }
         if cancel.is_some_and(Cancel::is_cancelled) {
             return Err(cancelled());
         }

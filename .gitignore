@@ -10,3 +10,4 @@ __pycache__/
 /poc/
 .DS_Store
 .claude/worktrees/
+.commandcode/

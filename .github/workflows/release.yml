@@ -62,7 +62,10 @@ jobs:
       # `tauri build` produces the app and the NSIS installer, and stamps the icon into
       # both, which is what the hand-written Inno script could not do.
       - name: Build the app and the installer
-        run: npx --prefix crates/desktop/ui tauri build --config crates/desktop/tauri.conf.json
+        # From the crate directory: the CLI runs `beforeBuildCommand` there, and the
+        # bundler resolves `frontendDist` against the config's own folder.
+        working-directory: crates/desktop
+        run: ./ui/node_modules/.bin/tauri build
 
       - name: Build the CLI binary
         run: cargo build --release --bin flacify
@@ -94,7 +97,10 @@ jobs:
         run: npm ci
 
       - name: Build the app and the dmg
-        run: npx --prefix crates/desktop/ui tauri build --config crates/desktop/tauri.conf.json
+        # From the crate directory: the CLI runs `beforeBuildCommand` there, and the
+        # bundler resolves `frontendDist` against the config's own folder.
+        working-directory: crates/desktop
+        run: ./ui/node_modules/.bin/tauri build
 
       # The CLI is still shipped: it is the renderer, the batch tool and the measurement
       # harness, and the app shell replaces none of those.
@@ -117,38 +123,40 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
 
-      - name: Install audio and window system headers
+      - name: Install audio, window system and webview headers
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             libasound2-dev libgl1-mesa-dev libx11-dev libxcursor-dev \
-            libxrandr-dev libxi-dev libxinerama-dev libxkbcommon-dev libwayland-dev
+            libxrandr-dev libxi-dev libxinerama-dev libxkbcommon-dev libwayland-dev \
+            libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev
 
-      - name: Build the release binary
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: crates/desktop/ui/package-lock.json
+
+      - name: Install the frontend
+        working-directory: crates/desktop/ui
+        run: npm ci
+
+      - name: Build the app and the .deb
+        # From the crate directory: the CLI runs `beforeBuildCommand` there, and the
+        # bundler resolves `frontendDist` against the config's own folder.
+        working-directory: crates/desktop
+        run: ./ui/node_modules/.bin/tauri build --bundles deb
+
+      - name: Build the CLI binary
         run: cargo build --release --bin flacify
 
-      - name: Build the .deb and the tarball the Arch package installs
+      - name: Build the CLI tarball the Arch package installs
         env:
           VERSION: ${{ needs.version.outputs.value }}
         run: |
-          ROOT=target/deb
-          rm -rf "$ROOT"
-          mkdir -p "$ROOT/DEBIAN" "$ROOT/usr/bin" "$ROOT/usr/share/applications"
-          cp target/release/flacify "$ROOT/usr/bin/flacify"
-          cp packaging/flacify.desktop "$ROOT/usr/share/applications/flacify.desktop"
-          cat > "$ROOT/DEBIAN/control" <<EOF
-          Package: flacify
-          Version: $VERSION
-          Section: sound
-          Priority: optional
-          Architecture: amd64
-          Maintainer: Gabriel Rivero <gabriel.rivero.sa@gmail.com>
-          Depends: libasound2 | libasound2t64, libx11-6, libxcursor1, libxrandr2, libxi6, libxinerama1, libxkbcommon0, libwayland-client0
-          Description: A desktop player that reconstructs the high frequencies lossy audio threw away.
-          EOF
-          dpkg-deb --build "$ROOT" "target/release/flacify_${VERSION}_amd64.deb"
-
-          # One tarball for the Arch package: the binary, the desktop entry and the licence.
+          # The .deb comes from the Tauri bundler above, because it carries the app and
+          # declares webkit2gtk. The tarball is the CLI alone: Arch's PKGBUILD installs it
+          # beside the desktop entry.
           STAGE=$(mktemp -d)
           cp target/release/flacify "$STAGE/"
           cp packaging/flacify.desktop LICENSE "$STAGE/"
@@ -158,7 +166,7 @@ jobs:
         with:
           name: linux
           path: |
-            target/release/flacify_${{ needs.version.outputs.value }}_amd64.deb
+            target/release/bundle/deb/*.deb
             target/release/flacify-${{ needs.version.outputs.value }}-x86_64.tar.gz
 
   arch:

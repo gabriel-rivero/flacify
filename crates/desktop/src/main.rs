@@ -5,7 +5,7 @@
 //! a second front end does not change the audio path.
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -38,6 +38,8 @@ struct App {
     gain: f32,
     /// Set once the end of a track has moved the queue, so it happens once per track.
     auto_advanced: bool,
+    /// The open in flight, so a second click can abandon it instead of leaving it running.
+    opening: Option<Arc<AtomicBool>>,
     /// An install in progress, so a second request joins it instead of starting another.
     install: Option<flacify::install::Running>,
     /// A track to start on, from `FLACIFY_AUTOPLAY`, so the now-playing view can be
@@ -60,6 +62,7 @@ impl App {
             error: None,
             loading: None,
             gain,
+            opening: None,
             auto_advanced: false,
             install: None,
             autoplay: std::env::var_os("FLACIFY_AUTOPLAY").map(PathBuf::from),
@@ -217,6 +220,13 @@ impl App {
         if let Some(mut previous) = self.playback.take() {
             previous.cancel();
         }
+        // A second click abandons the first open rather than racing it: the worker checks
+        // this between the decode and the device, which is where the time goes.
+        if let Some(previous) = self.opening.take() {
+            previous.store(true, Ordering::Relaxed);
+        }
+        let abandoned = Arc::new(AtomicBool::new(false));
+        self.opening = Some(Arc::clone(&abandoned));
         self.loading = Some(format!(
             "opening {}",
             path.file_name()
@@ -228,7 +238,10 @@ impl App {
         let session = self.session.clone();
         std::thread::spawn(move || {
             let result = session.open(&path).map_err(|error| format!("{error:#}"));
+            // The receiver is gone when a newer click replaced this one; the open still
+            // finished, and its playback is dropped here, which stops the device.
             let _ = sender.send(result);
+            drop(abandoned);
         });
         receiver
     }

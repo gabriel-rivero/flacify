@@ -79,7 +79,9 @@ through them, and the next remote track is fetched while the current one plays. 
 file is a queue of one. `flacify` with no argument opens the same window empty so a queue
 can be dropped onto it, and both the empty window and the player carry a URL box: paste a
 link and it becomes the queue, or — with `radio` ticked — seeds a mix from its video, which
-is how the packaged app reaches a YouTube source with no command line. `flacify setup`
+is how the packaged app reaches a YouTube source with no command line. In the packaged app
+itself, tick `radio` beside the search box and a clicked result seeds its mix the same way.
+`flacify setup`
 installs `yt-dlp` for that into the app's own directory, so a URL works with nothing else
 on the machine; it asks yt-dlp for a FLAC transcode when `ffmpeg` is present and otherwise
 keeps the container YouTube already serves (AAC in MP4), which needs no conversion. Neither
@@ -164,7 +166,7 @@ any page that drifts.
 ## Start here
 
 ```sh
-cargo test --workspace --all-targets --features test-support   # 590 tests, no GPU, no audio device, no model, no Python
+cargo test --workspace --all-targets --features test-support   # 591 tests, no GPU, no audio device, no model, no Python
 python3 tools/check_docs.py --tests    # the docs still describe this tree
 ```
 

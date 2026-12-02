@@ -45,6 +45,10 @@ struct App {
     /// A track to start on, from `FLACIFY_AUTOPLAY`, so the now-playing view can be
     /// reached on a machine where a synthetic click never gets through.
     autoplay: Option<PathBuf>,
+    /// The waveform bars for the current playback, and the frames each covers, computed
+    /// once when it is installed. The shape does not change while a track plays, and
+    /// rescanning the whole track five times a second held the lock and blocked the window.
+    waveform: (Vec<f32>, usize),
 }
 
 impl App {
@@ -66,6 +70,7 @@ impl App {
             auto_advanced: false,
             install: None,
             autoplay: std::env::var_os("FLACIFY_AUTOPLAY").map(PathBuf::from),
+            waveform: (Vec::new(), 1),
         })
     }
 }
@@ -188,6 +193,20 @@ impl App {
         self.auto_advanced = false;
         playback.engine.controls.set_gain(self.gain);
         playback.engine.controls.set_playing(true);
+        // The waveform's shape is fixed for this playback, so scan it once here instead of
+        // on every poll: on a long track that scan is the whole track, and the poll runs
+        // while the transport and the state timer want the same lock.
+        self.waveform = flacify::waveform::for_playback(
+            playback.engine.controls.frames,
+            playback.engine.device_channels,
+            playback.engine.device_rate,
+            &playback.engine.display_original,
+            playback
+                .segments
+                .as_ref()
+                .map(|view| view.peaks.as_slice())
+                .unwrap_or(&[]),
+        );
         self.playback = Some(playback);
         self.error = None;
         self.loading = None;
@@ -450,11 +469,13 @@ async fn open_local(
 
 /// A pasted URL: list it and fetch its audio before touching the shared state.
 ///
+/// With `radio`, a video becomes its `start_radio` mix instead of the one track.
+///
 /// Both steps can take tens of seconds (a yt-dlp listing, then a download), so they run
 /// outside the lock and on a blocking thread. Holding the lock across them would freeze
 /// the transport and the state timer for the whole fetch.
 #[tauri::command]
-async fn open_url(app: State<'_, Shared>, url: String) -> Result<(), String> {
+async fn open_url(app: State<'_, Shared>, url: String, radio: bool) -> Result<(), String> {
     let downloads = {
         let app = app
             .lock()
@@ -463,7 +484,7 @@ async fn open_url(app: State<'_, Shared>, url: String) -> Result<(), String> {
     };
     let fetcher = app.clone();
     let (queue, resolved) = tauri::async_runtime::spawn_blocking(move || {
-        let queue = Queue::from_url(&url, &downloads, false, false)?;
+        let queue = Queue::from_url(&url, &downloads, radio, false)?;
         let entry = queue
             .current()
             .ok_or_else(|| anyhow::anyhow!("that URL named no track"))?;
@@ -651,9 +672,10 @@ fn volume(app: State<Shared>, level: Option<f32>) -> Result<f32, String> {
 
 /// The whole track as per-bar RMS, plus where the render frontier is.
 ///
-/// Computed from the same buffers the mixer plays, by the same function the `egui` window
-/// draws with, so the two front ends cannot disagree about the shape of a track.
-#[tauri::command]
+/// The bars are scanned once when a playback is installed (see [`App::install`]); this
+/// just reads them back with the frontier, so a poll is cheap and does not need the
+/// whole track.
+#[tauri::command(async)]
 fn waveform(app: State<Shared>) -> Result<Waveform, String> {
     let app = app
         .lock()
@@ -662,39 +684,29 @@ fn waveform(app: State<Shared>) -> Result<Waveform, String> {
         return Ok(Waveform::default());
     };
     let engine = &playback.engine;
-    let peaks: &[flacify::source::SecondPeaks] = playback
-        .segments
-        .as_ref()
-        .map(|view| view.peaks.as_slice())
-        .unwrap_or(&[]);
-    // The engine's grid is at least one second per bar, sized for the `egui` window. The
-    // app draws much wider, so it asks for the finest grid the same bars can give: one
-    // column per two pixels of a 680 px panel is ~340, and the peaks are already per
-    // second, so no detail is invented.
-    let (bars, bar_frames) = flacify::waveform::for_playback(
-        engine.controls.frames,
-        engine.device_channels,
-        engine.device_rate,
-        &engine.display_original,
-        peaks,
-    );
+    let (bars, bar_frames) = &app.waveform;
     let rate = engine.device_rate.max(1) as f64;
+    let duration_secs = engine.controls.frames as f64 / rate;
     Ok(Waveform {
-        bars,
-        bar_secs: bar_frames as f64 / rate,
-        duration_secs: engine.controls.frames as f64 / rate,
+        bars: bars.clone(),
+        bar_secs: *bar_frames as f64 / rate,
+        duration_secs,
         // Where the renderer has reached, so the unrendered part can be dimmed. A
         // segmented playback has no frontier at all: every segment it reads is already
-        // rendered, so the whole track is reached and nothing is dimmed.
+        // rendered, so the whole track is reached and nothing is dimmed. So does a
+        // whole-track playback that holds its generated buffer, which is why
+        // `has_enhanced` counts here as "already there".
         frontier_secs: playback
             .frontier
             .as_ref()
             .map(|frontier| frontier.ready_frames() as f64 / rate)
-            .unwrap_or(if playback.segments.is_some() {
-                engine.controls.frames as f64 / rate
-            } else {
-                0.0
-            }),
+            .unwrap_or(
+                if playback.segments.is_some() || engine.controls.has_enhanced() {
+                    duration_secs
+                } else {
+                    0.0
+                },
+            ),
         has_enhanced: engine.controls.has_enhanced(),
     })
 }
@@ -712,7 +724,7 @@ struct Waveform {
 ///
 /// This is the picture that explains the product, so it reads the same two signals the
 /// mixer does rather than a re-decode.
-#[tauri::command]
+#[tauri::command(async)]
 fn spectrum(app: State<Shared>) -> Result<Spectrum, String> {
     let app = app
         .lock()
@@ -725,8 +737,9 @@ fn spectrum(app: State<Shared>) -> Result<Spectrum, String> {
     let channels = engine.device_channels.max(1);
     let window = flacify::spectrum::WINDOW;
 
-    // Two sources, because the two playback paths hold audio differently: the whole-track
-    // buffers when the track fits in memory, and the resident segment when it does not.
+    // Three sources, because the playback paths hold audio differently: the whole-track
+    // buffers when the track fits in memory, the render frontier while it is still being
+    // generated, and the resident segment when it plays from a finished cache entry.
     let (plain, enhanced) = match (&playback.segments, engine.display_original.len()) {
         (Some(view), 0) => {
             let resident = view.reader.segment_at(centre).as_ref().cloned();
@@ -753,13 +766,21 @@ fn spectrum(app: State<Shared>) -> Result<Spectrum, String> {
             }
         }
         (_, 0) => (None, None),
-        _ => (
-            flacify::spectrum::analyse(&engine.display_original, channels, centre),
-            engine
-                .display_generated
-                .as_ref()
-                .and_then(|generated| flacify::spectrum::analyse(generated, channels, centre)),
-        ),
+        _ => {
+            let original = flacify::spectrum::analyse(&engine.display_original, channels, centre);
+            let generated = match &engine.display_generated {
+                Some(buffer) => flacify::spectrum::analyse(buffer, channels, centre),
+                // Progressive playback holds no generated buffer: the audio that exists is
+                // on the frontier, so take the window from there. This is the curve that
+                // fills in as the renderer reaches the playhead.
+                None => playback
+                    .frontier
+                    .as_ref()
+                    .and_then(|frontier| frontier.stereo_window(centre, window))
+                    .and_then(|frames| flacify::spectrum::analyse(&frames, 2, window / 2)),
+            };
+            (original, generated)
+        }
     };
 
     let rate = engine.device_rate.max(1) as f64;

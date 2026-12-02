@@ -1422,18 +1422,7 @@ fn peaks_of(segments: Option<&SegmentView>) -> &[SecondPeaks] {
 /// `spectrum::WINDOW` frames of interleaved stereo around `centre`, if the frontier has
 /// rendered all of them.
 fn window_from_frontier(frontier: &Frontier, centre: usize) -> Option<Vec<f32>> {
-    let start = centre.saturating_sub(spectrum::WINDOW / 2);
-    let end = start + spectrum::WINDOW;
-    if end > frontier.ready_frames() {
-        return None;
-    }
-    let mut window = Vec::with_capacity(spectrum::WINDOW * 2);
-    for frame in start..end {
-        let (left, right) = frontier.frame(frame)?;
-        window.push(left);
-        window.push(right);
-    }
-    Some(window)
+    frontier.stereo_window(centre, spectrum::WINDOW)
 }
 
 /// Both curves from the one resident segment at `position`: the source's own audio and,

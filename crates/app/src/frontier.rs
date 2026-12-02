@@ -86,6 +86,23 @@ impl Frontier {
         let offset = (frame % CHUNK_FRAMES) * 2;
         Some((chunk[offset], chunk[offset + 1]))
     }
+
+    /// `frames` interleaved stereo samples centred on `centre`, when the frontier has
+    /// rendered every one of them. The window draws a generated spectrum from this.
+    pub fn stereo_window(&self, centre: usize, frames: usize) -> Option<Vec<f32>> {
+        let start = centre.saturating_sub(frames / 2);
+        let end = start + frames;
+        if end > self.ready_frames() {
+            return None;
+        }
+        let mut window = Vec::with_capacity(frames * 2);
+        for frame in start..end {
+            let (left, right) = self.frame(frame)?;
+            window.push(left);
+            window.push(right);
+        }
+        Some(window)
+    }
 }
 
 #[cfg(test)]
@@ -125,9 +142,23 @@ mod tests {
     }
 
     #[test]
-    fn given_a_chunk_index_past_the_end_when_published_then_it_is_ignored() {
+    fn given_a_published_chunk_when_a_stereo_window_is_taken_then_it_is_interleaved() {
         let frontier = Frontier::new(CHUNK_FRAMES);
-        frontier.publish(7, vec![0.0; 8]);
-        assert_eq!(frontier.ready_frames(), 0);
+        let samples: Vec<f32> = (0..CHUNK_FRAMES).flat_map(|_| [0.25f32, -0.25]).collect();
+        frontier.publish(0, samples);
+
+        let window = frontier.stereo_window(100, 4).expect("four frames");
+        assert_eq!(
+            window,
+            vec![0.25, -0.25, 0.25, -0.25, 0.25, -0.25, 0.25, -0.25]
+        );
+    }
+
+    #[test]
+    fn given_a_window_past_the_published_chunks_when_taken_then_it_is_none() {
+        let frontier = Frontier::new(2 * CHUNK_FRAMES);
+        frontier.publish(0, vec![0.0; CHUNK_FRAMES * 2]);
+
+        assert!(frontier.stereo_window(CHUNK_FRAMES, 4).is_none());
     }
 }

@@ -20,6 +20,8 @@
   let problems: string[] = $state([]);
   let remote: Remote[] = $state([]);
   let query: string = $state("");
+  // Whether a clicked YouTube result seeds its radio mix instead of the single video.
+  let radio: boolean = $state(false);
   // The install prompt, when a click needed something that is not on disk yet.
   let install: "model" | "url" | null = $state(null);
   /// The library row being opened, so a click has an immediate answer.
@@ -159,18 +161,18 @@
     }
   }
 
-  async function playRemote(item: Remote) {
+  async function playRemote(item: Remote, seed: boolean = radio) {
     busy = `fetching ${item.title}`;
     try {
-      await invoke("open_url", { url: item.url });
+      await invoke("open_url", { url: item.url, radio: seed });
       view = "now";
       notice = null;
     } catch (error) {
       const message = String(error);
       if (message.includes("yt-dlp is not installed")) {
-        void prompt("url", () => void playRemote(item));
+        void prompt("url", () => void playRemote(item, seed));
       } else if (message.includes("model is not installed")) {
-        void prompt("model", () => void playRemote(item));
+        void prompt("model", () => void playRemote(item, seed));
       } else {
         notice = message;
       }
@@ -351,6 +353,15 @@
           if (event.key === "Enter") void runSearch();
         }}
       />
+      {#if view === "youtube"}
+        <label
+          class="radio-toggle"
+          title="Play the clicked video's radio mix instead of the single video"
+        >
+          <input type="checkbox" bind:checked={radio} />
+          radio
+        </label>
+      {/if}
       {#if busy}
         <span class="weak">{busy}</span>
       {/if}
@@ -436,9 +447,19 @@
     gap: 12px;
   }
 
-  header input {
+  header input[type="search"] {
     flex: 1;
     max-width: 520px;
+  }
+
+  .radio-toggle {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 13px;
+    white-space: nowrap;
+    cursor: pointer;
+    user-select: none;
   }
 
   .notice {

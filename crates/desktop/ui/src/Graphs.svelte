@@ -67,11 +67,17 @@
     const width = element.clientWidth;
     const height = element.clientHeight;
     if (width === 0 || height === 0) return;
-    element.width = width * ratio;
-    element.height = height * ratio;
+    // Resizing the backing store clears it and resets the transform, so only assign it
+    // when the size really changed; `setTransform` keeps the scale absolute thereafter.
+    const pixelWidth = Math.round(width * ratio);
+    const pixelHeight = Math.round(height * ratio);
+    if (element.width !== pixelWidth || element.height !== pixelHeight) {
+      element.width = pixelWidth;
+      element.height = pixelHeight;
+    }
     const ctx = element.getContext("2d");
     if (!ctx) return;
-    ctx.scale(ratio, ratio);
+    ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
     ctx.clearRect(0, 0, width, height);
 
     const bars = waveform.bars;

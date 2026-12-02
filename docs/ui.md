@@ -1,6 +1,6 @@
 # The app window
 
-Status: current, 2026-12-01.
+Status: current, 2026-12-02.
 
 What `Flacify.app` opens into, and how it talks to the engine. The engine itself is
 [`architecture.md`](architecture.md); this page is the shell around it.
@@ -51,6 +51,10 @@ the audio callback never notifies anything.
 The window is resizable with a 900×600 minimum, which replaces the fixed 560×560 the
 `egui` window used.
 
+The search box carries a `radio` toggle while the YouTube grid is shown: with it ticked, a
+clicked result opens that video's `start_radio` mix as the queue instead of the single
+track. It is the packaged app's path to recommendations, since it has no URL box.
+
 ## The bridge
 
 Commands (frontend calls the engine):
@@ -62,7 +66,7 @@ Commands (frontend calls the engine):
 | `scan_library` | rescan the configured folder |
 | `search` | library text to YouTube results, via yt-dlp |
 | `youtube_home` | a browse surface |
-| `open_local`, `open_url` | build a queue and start playback |
+| `open_local`, `open_url` | build a queue and start playback; `open_url` takes a `radio` flag that seeds a mix from the video |
 | `play`, `pause`, `seek` | the transport |
 | `toggle` | the A/B switch, or set it explicitly |
 | `state` | a poll fallback |
@@ -92,17 +96,21 @@ second front end. The 10 Hz timer runs on its own thread, never on the callback.
 Two figures, drawn on a canvas from numbers the engine already produces:
 
 - **Waveform**: per-bar RMS of the whole track, from `waveform::for_playback`, with the
-  render frontier marked and the unrendered part dimmed. Click to seek.
+  render frontier marked and the unrendered part dimmed. The bars are scanned once when the
+  playback is installed, not on every poll. Click to seek.
 - **Spectrum**: both sides at the playhead, from `spectrum::analyse`, with the region above
-  the cutoff shaded. Below the cutoff the curves sit on top of each other; above it they
-  part company. That is the product in one picture.
+  the cutoff shaded. On progressive playback the generated curve comes from the render
+  frontier's window, so it appears as the renderer reaches the playhead. Below the cutoff
+  the curves sit on top of each other; above it they part company. That is the product in
+  one picture.
 
 A click on a library row sets `state.loading` before the engine opens the file, so the row
 and the transport answer at once; the open itself runs off the app lock, and a cold track
 starts on the original while the renderer fills behind it.
 
 Both poll at 5 Hz while a track plays. The audio callback never notifies anything, so the
-window asks; the alternative would put a lock on the audio thread.
+window asks; the alternative would put a lock on the audio thread. Both commands run on the
+async runtime rather than the main thread, so a poll cannot block the window's rendering.
 
 ## The install prompts
 

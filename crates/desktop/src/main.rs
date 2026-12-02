@@ -6,6 +6,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
+use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -31,6 +32,12 @@ struct App {
     playback: Option<Playback>,
     queue: Option<Queue>,
     error: Option<String>,
+    /// What the window is waiting for, so a long open is not silence.
+    loading: Option<String>,
+    /// The output gain, applied to each playback as it is installed.
+    gain: f32,
+    /// Set once the end of a track has moved the queue, so it happens once per track.
+    auto_advanced: bool,
     /// An install in progress, so a second request joins it instead of starting another.
     install: Option<flacify::install::Running>,
     /// A track to start on, from `FLACIFY_AUTOPLAY`, so the now-playing view can be
@@ -42,6 +49,7 @@ impl App {
     fn new(paths: Paths) -> Result<Self> {
         let config = Config::load(&paths);
         let index = Index::load(&paths);
+        let gain = config.volume.clamp(0.0, 2.0);
         Ok(Self {
             session: Session::new(&paths, false)?,
             config,
@@ -50,6 +58,9 @@ impl App {
             playback: None,
             queue: None,
             error: None,
+            loading: None,
+            gain,
+            auto_advanced: false,
             install: None,
             autoplay: std::env::var_os("FLACIFY_AUTOPLAY").map(PathBuf::from),
         })
@@ -117,6 +128,8 @@ struct PlayerState {
     position_secs: f64,
     duration_secs: f64,
     playing: bool,
+    /// The output gain, 0.0 to 2.0.
+    volume: f32,
     enhanced: bool,
     /// Whether the A/B switch can be used at all, which is a different question from
     /// which side is playing (ADR-017).
@@ -124,6 +137,10 @@ struct PlayerState {
     /// Why the switch is unavailable, in the engine's words.
     blocked: Option<String>,
     error: Option<String>,
+    /// What the window is waiting for, so a long open is not silence.
+    loading: Option<String>,
+    /// The output gain, applied to each playback as it is installed.
+    gain: f32,
 }
 
 impl App {
@@ -132,6 +149,7 @@ impl App {
         let Some(playback) = &self.playback else {
             return PlayerState {
                 error: self.error.clone(),
+                loading: self.loading.clone(),
                 ..PlayerState::default()
             };
         };
@@ -149,32 +167,70 @@ impl App {
             position_secs: controls.position_secs(rate),
             duration_secs: controls.frames as f64 / f64::from(rate),
             playing: controls.is_playing(),
+            volume: controls.gain(),
             enhanced: controls.is_enhanced(),
             has_enhanced: controls.has_enhanced(),
             blocked: controls.enhanced_blocked().map(str::to_string),
             error: self.error.clone(),
+            loading: self.loading.clone(),
+            gain: self.gain,
         }
     }
 
-    /// Replace the current playback, stopping the previous renderer first.
-    fn adopt(&mut self, path: &Path) -> Result<()> {
+    /// Stop the current renderer and take on a playback that is already open.
+    ///
+    /// The open itself happens off this lock (see [`App::spawn_open`]): it decodes, hashes
+    /// and may render, and the window's state timer shares this mutex.
+    fn install(&mut self, playback: Playback, path: &Path) {
+        self.auto_advanced = false;
+        playback.engine.controls.set_gain(self.gain);
+        playback.engine.controls.set_playing(true);
+        self.playback = Some(playback);
+        self.error = None;
+        self.loading = None;
+        self.config.last_track = Some(path.to_path_buf());
+        let _ = self.config.save(&self.paths);
+    }
+
+    /// Open and take on a file, waiting here. For callers with nothing else to do: the
+    /// start-up autoplay and the self-test hooks. A front end uses [`App::spawn_open`].
+    fn adopt_blocking(&mut self, path: &Path) -> Result<()> {
+        let receiver = self.spawn_open(path.to_path_buf());
+        match receiver.recv() {
+            Ok(Ok(playback)) => {
+                self.install(playback, path);
+                Ok(())
+            }
+            Ok(Err(error)) => Err(anyhow::anyhow!(error)),
+            Err(_) => Err(anyhow::anyhow!("the opener stopped without answering")),
+        }
+    }
+
+    /// Open a file the way a front end must: off the lock, with the wait announced.
+    ///
+    /// `Session` is cheap to clone and `open` only needs `&self`, so the work moves to a
+    /// thread with a copy. The finished `Playback` comes back over a channel rather than as
+    /// a `spawn_blocking` return value, because `cpal::Stream` is not `Send` on ALSA: the
+    /// value is created on the worker and moved once by the same worker that will hand it
+    /// to the UI thread.
+    fn spawn_open(&mut self, path: PathBuf) -> Receiver<Result<Playback, String>> {
         if let Some(mut previous) = self.playback.take() {
             previous.cancel();
         }
-        match self.session.open(path) {
-            Ok(playback) => {
-                playback.engine.controls.set_playing(true);
-                self.playback = Some(playback);
-                self.error = None;
-                self.config.last_track = Some(path.to_path_buf());
-                let _ = self.config.save(&self.paths);
-                Ok(())
-            }
-            Err(error) => {
-                self.error = Some(format!("{error:#}"));
-                Err(error)
-            }
-        }
+        self.loading = Some(format!(
+            "opening {}",
+            path.file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_default()
+        ));
+        self.error = None;
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let session = self.session.clone();
+        std::thread::spawn(move || {
+            let result = session.open(&path).map_err(|error| format!("{error:#}"));
+            let _ = sender.send(result);
+        });
+        receiver
     }
 }
 
@@ -316,27 +372,67 @@ async fn youtube_home(label: Option<String>) -> Result<Vec<Remote>, String> {
 }
 
 #[tauri::command]
-fn open_local(app: State<Shared>, paths: Vec<String>, index: usize) -> Result<(), String> {
-    let mut app = app
-        .lock()
-        .map_err(|_| "the app lock is poisoned".to_string())?;
-    let files: Vec<PathBuf> = paths.into_iter().map(PathBuf::from).collect();
-    let downloads = app.paths.downloads_dir();
-    let queue = Queue::from_local(&files, &downloads).map_err(|error| format!("{error:#}"))?;
-    let target = queue
-        .at(index)
-        .map(|entry| entry.label().to_string())
-        .unwrap_or_default();
-    app.queue = Some(queue);
-    let file = files
-        .get(index)
-        .ok_or_else(|| format!("no track at {index}"))?
-        .clone();
-    app.adopt(&file)
-        .map_err(|error| format!("{error:#}"))
-        .map(|()| {
-            tracing::info!("playing {target}");
-        })
+async fn open_local(
+    app: State<'_, Shared>,
+    paths: Vec<String>,
+    index: usize,
+) -> Result<(), String> {
+    // The queue and the click are taken under the lock, which is quick; the open is not.
+    let (receiver, file, target) = {
+        let mut app = app
+            .lock()
+            .map_err(|_| "the app lock is poisoned".to_string())?;
+        let files: Vec<PathBuf> = paths.into_iter().map(PathBuf::from).collect();
+        let downloads = app.paths.downloads_dir();
+        let mut queue =
+            Queue::from_local(&files, &downloads).map_err(|error| format!("{error:#}"))?;
+        // Clicking a row must move the cursor, or "next" starts from the top again.
+        queue
+            .set_cursor(index)
+            .ok_or_else(|| format!("no track at {index}"))?;
+        let target = queue
+            .at(index)
+            .map(|entry| entry.label().to_string())
+            .unwrap_or_default();
+        app.queue = Some(queue);
+        let file = files
+            .get(index)
+            .ok_or_else(|| format!("no track at {index}"))?
+            .clone();
+        (app.spawn_open(file.clone()), file, target)
+    };
+
+    // Waited for off the lock, so the state timer keeps ticking and the window shows the
+    // "opening" line while it waits.
+    let result = tauri::async_runtime::spawn_blocking(move || receiver.recv())
+        .await
+        .map_err(|error| error.to_string())?;
+    let playback = match result {
+        Ok(Ok(playback)) => playback,
+        Ok(Err(error)) => {
+            if let Ok(mut app) = app.lock() {
+                app.loading = None;
+                app.error = Some(error.clone());
+            }
+            return Err(error);
+        }
+        Err(_) => {
+            let message = "the opener stopped without answering".to_string();
+            if let Ok(mut app) = app.lock() {
+                app.loading = None;
+                app.error = Some(message.clone());
+            }
+            return Err(message);
+        }
+    };
+    {
+        let mut app = app
+            .lock()
+            .map_err(|_| "the app lock is poisoned".to_string())?;
+        app.install(playback, &file);
+    }
+    tracing::info!("playing {target}");
+    Ok(())
 }
 
 /// A pasted URL: list it and fetch its audio before touching the shared state.
@@ -365,12 +461,32 @@ async fn open_url(app: State<'_, Shared>, url: String) -> Result<(), String> {
     .map_err(|error| error.to_string())?
     .map_err(|error| format!("{error:#}"))?;
 
+    // Open before taking the lock, for the same reason `open_local` does: the decode and
+    // any render happen here, and the state timer needs the mutex.
+    let session = {
+        let app = fetcher
+            .lock()
+            .map_err(|_| "the app lock is poisoned".to_string())?;
+        app.session.clone()
+    };
+    let path = resolved.path.clone();
+    let playback = tauri::async_runtime::spawn_blocking(move || {
+        session.open(&path).map_err(|error| format!("{error:#}"))
+    })
+    .await
+    .map_err(|error| error.to_string())?
+    .inspect_err(|error| {
+        if let Ok(mut app) = fetcher.lock() {
+            app.error = Some(error.clone());
+        }
+    })?;
+
     let mut app = fetcher
         .lock()
         .map_err(|_| "the app lock is poisoned".to_string())?;
     app.queue = Some(queue);
-    app.adopt(&resolved.path)
-        .map_err(|error| format!("{error:#}"))
+    app.install(playback, &resolved.path);
+    Ok(())
 }
 
 #[tauri::command]
@@ -413,6 +529,111 @@ fn seek(app: State<Shared>, seconds: f64) -> Result<(), String> {
     let rate = playback.engine.device_rate.max(1);
     playback.engine.controls.seek_secs(seconds, rate);
     Ok(())
+}
+
+/// Whether a track ended and has not yet moved the queue.
+///
+/// The `egui` window does this in its frame loop (`auto_advance`, `ui.rs`); the app has no
+/// frame loop, so the window polls this after each state event and calls `step` once.
+#[tauri::command]
+fn take_auto_advance(app: State<Shared>) -> Result<bool, String> {
+    let mut app = app
+        .lock()
+        .map_err(|_| "the app lock is poisoned".to_string())?;
+    if app.auto_advanced {
+        return Ok(false);
+    }
+    let ended = app
+        .playback
+        .as_ref()
+        .is_some_and(|playback| playback.engine.controls.at_end());
+    if ended {
+        app.auto_advanced = true;
+    }
+    Ok(ended)
+}
+
+/// Move the queue: `next` forward, `prev` back, opening what it lands on.
+///
+/// The same shape the `egui` window uses (`next_track`/`previous_track`): move the cursor,
+/// then begin the entry. Opening happens off the lock, as `open_local` does.
+#[tauri::command]
+async fn step(
+    app: State<'_, Shared>,
+    direction: String,
+    handle: tauri::AppHandle,
+) -> Result<(), String> {
+    let (receiver, file, target) = {
+        let mut app = app
+            .lock()
+            .map_err(|_| "the app lock is poisoned".to_string())?;
+        let Some(queue) = app.queue.as_mut() else {
+            return Err("nothing is queued".to_string());
+        };
+        let moved = match direction.as_str() {
+            "next" => queue.advance(),
+            "prev" => queue.rewind(),
+            other => return Err(format!("{other} is not a direction")),
+        };
+        if !moved {
+            return Ok(());
+        }
+        let entry = queue
+            .current()
+            .ok_or_else(|| "the queue moved onto nothing".to_string())?;
+        let label = entry.label().to_string();
+        let path = flacify::playlist::resolve(entry, queue.downloads(), None)
+            .map_err(|error| format!("{error:#}"))?
+            .path;
+        (app.spawn_open(path.clone()), path, label)
+    };
+    let result = tauri::async_runtime::spawn_blocking(move || receiver.recv())
+        .await
+        .map_err(|error| error.to_string())?;
+    match result {
+        Ok(Ok(playback)) => {
+            if let Ok(mut app) = app.lock() {
+                app.install(playback, &file);
+            }
+            let _ = handle.emit("state", ());
+            tracing::info!("playing {target}");
+            Ok(())
+        }
+        Ok(Err(error)) => {
+            if let Ok(mut app) = app.lock() {
+                app.loading = None;
+                app.error = Some(error.clone());
+            }
+            Err(error)
+        }
+        Err(_) => {
+            let message = "the opener stopped without answering".to_string();
+            if let Ok(mut app) = app.lock() {
+                app.loading = None;
+                app.error = Some(message.clone());
+            }
+            Err(message)
+        }
+    }
+}
+
+/// The output gain and its persistence, so a slider move outlives the window.
+#[tauri::command]
+fn volume(app: State<Shared>, level: Option<f32>) -> Result<f32, String> {
+    let mut app = app
+        .lock()
+        .map_err(|_| "the app lock is poisoned".to_string())?;
+    if let Some(level) = level {
+        let clamped = level.clamp(0.0, 2.0);
+        if let Some(playback) = &app.playback {
+            playback.engine.controls.set_gain(clamped);
+        }
+        app.gain = clamped;
+        app.config.volume = clamped;
+        let paths = app.paths.clone();
+        let _ = app.config.save(&paths);
+    }
+    Ok(app.gain)
 }
 
 /// The whole track as per-bar RMS, plus where the render frontier is.
@@ -562,7 +783,8 @@ fn autoplay(app: State<Shared>) -> Result<Option<String>, String> {
     let Some(path) = app.autoplay.take() else {
         return Ok(None);
     };
-    app.adopt(&path).map_err(|error| format!("{error:#}"))?;
+    app.adopt_blocking(&path)
+        .map_err(|error| format!("{error:#}"))?;
     Ok(Some(path.display().to_string()))
 }
 
@@ -830,6 +1052,63 @@ fn main() {
     };
     // `--plan-test` prints what each install prompt would show, from the library the modal
     // calls, so the sizes and the done/needed flags are checkable without a click.
+    // `--play-test <file>` prints the state timeline a click produces: the opening line,
+    // then the first position, then the render arriving. This is how a packaged build is
+    // proven on a machine where synthetic clicks never reach the webview.
+    if let Some(file) = std::env::args()
+        .nth(2)
+        .filter(|_| std::env::args().nth(1).as_deref() == Some("--play-test"))
+    {
+        let mut app = App::new(paths).expect("an app");
+        let started = std::time::Instant::now();
+        let receiver = app.spawn_open(PathBuf::from(&file));
+        println!(
+            "t+{:.2}s loading={:?}",
+            started.elapsed().as_secs_f64(),
+            app.loading
+        );
+        let playback = match receiver.recv() {
+            Ok(Ok(playback)) => playback,
+            Ok(Err(error)) => {
+                println!("t+{:.2}s FAILED {error}", started.elapsed().as_secs_f64());
+                return;
+            }
+            Err(_) => return,
+        };
+        println!("t+{:.2}s opened", started.elapsed().as_secs_f64());
+        app.install(playback, Path::new(&file));
+        let mut first = None;
+        for _ in 0..60 {
+            std::thread::sleep(Duration::from_millis(100));
+            let state = app.state();
+            if first.is_none() && state.position_secs > 0.0 {
+                first = Some(state.position_secs);
+                println!(
+                    "t+{:.2}s first position {:.2}s title={:?}",
+                    started.elapsed().as_secs_f64(),
+                    state.position_secs,
+                    state.title
+                );
+                break;
+            }
+        }
+        if first.is_none() {
+            println!("t+{:.2}s never played", started.elapsed().as_secs_f64());
+        }
+        let done = app
+            .playback
+            .as_ref()
+            .and_then(|p| p.status.as_ref())
+            .map(|s| s.is_done());
+        println!(
+            "t+{:.2}s render_done={:?} enhanced={}",
+            started.elapsed().as_secs_f64(),
+            done,
+            app.state().enhanced
+        );
+        return;
+    }
+
     // `--wave-test <file>` opens a file and prints the two figures the now-playing tab
     // draws, so the plot data can be checked without a screenshot.
     if let Some(file) = std::env::args()
@@ -837,7 +1116,8 @@ fn main() {
         .filter(|_| std::env::args().nth(1).as_deref() == Some("--wave-test"))
     {
         let mut app = App::new(paths).expect("an app");
-        app.adopt(Path::new(&file)).expect("opening the file");
+        app.adopt_blocking(Path::new(&file))
+            .expect("opening the file");
         std::thread::sleep(Duration::from_millis(800));
         println!(
             "segmented={}",
@@ -938,7 +1218,7 @@ fn main() {
         match App::new(paths) {
             Ok(mut app) => {
                 println!("opening {file}");
-                match app.adopt(Path::new(&file)) {
+                match app.adopt_blocking(Path::new(&file)) {
                     Ok(()) => {
                         let state = app.state();
                         println!("title={:?} artist={:?}", state.title, state.artist);
@@ -1015,6 +1295,9 @@ fn main() {
             state,
             artwork,
             startup_prompt,
+            take_auto_advance,
+            step,
+            volume,
             autoplay,
             waveform,
             spectrum,

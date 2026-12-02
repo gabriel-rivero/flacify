@@ -440,7 +440,14 @@ impl Live {
     /// ramp.
     ///
     /// Called from the audio callback: no allocation, no lock, no blocking, no logging.
-    pub fn fill(&self, ramp: &mut Ramp, target: f32, position: usize, out: &mut [f32]) -> Fill {
+    pub fn fill(
+        &self,
+        ramp: &mut Ramp,
+        target: f32,
+        gain: f32,
+        position: usize,
+        out: &mut [f32],
+    ) -> Fill {
         let channels = self.rings.channels;
         let frames = out.len() / channels;
         let dry_frames = self.rings.dry.available(position).min(frames);
@@ -457,6 +464,7 @@ impl Live {
             wet_frames,
             channels,
             target,
+            gain,
             dry,
             |frame, channel| self.rings.wet.sample(frame, channel),
         );
@@ -470,6 +478,7 @@ impl Live {
             dry_frames - wet_frames,
             channels,
             target,
+            gain,
             dry,
             dry,
         );
@@ -998,7 +1007,7 @@ pub(crate) mod tests {
         let deadline = Instant::now() + Duration::from_secs(20);
         while !live.is_finished(position) {
             assert!(Instant::now() < deadline, "the stream never ended");
-            let fill = live.fill(ramp, 0.0, position, &mut out);
+            let fill = live.fill(ramp, 0.0, 1.0, position, &mut out);
             if fill.frames == 0 {
                 thread::yield_now();
                 continue;
@@ -1040,7 +1049,7 @@ pub(crate) mod tests {
         let deadline = Instant::now() + Duration::from_secs(120);
         while !live.is_finished(position) {
             assert!(Instant::now() < deadline, "the hour never finished");
-            let fill = live.fill(&mut ramp, 0.0, position, &mut out);
+            let fill = live.fill(&mut ramp, 0.0, 1.0, position, &mut out);
             if fill.frames == 0 {
                 thread::yield_now();
                 continue;
@@ -1090,7 +1099,7 @@ pub(crate) mod tests {
         let deadline = Instant::now() + Duration::from_secs(20);
         while !live.is_finished(position) {
             assert!(Instant::now() < deadline, "the stream never ended");
-            let fill = live.fill(&mut ramp, 0.0, position, &mut out);
+            let fill = live.fill(&mut ramp, 0.0, 1.0, position, &mut out);
             if fill.frames == 0 {
                 thread::yield_now();
                 continue;
@@ -1124,7 +1133,7 @@ pub(crate) mod tests {
         let mut ramp = Ramp::new(true, SAMPLE_RATE);
         let mut out = vec![0.0f32; 32 * 2];
 
-        let fill = live.fill(&mut ramp, 1.0, 0, &mut out);
+        let fill = live.fill(&mut ramp, 1.0, 1.0, 0, &mut out);
         assert_eq!(
             fill,
             Fill {
@@ -1138,7 +1147,7 @@ pub(crate) mod tests {
 
         // The producer catches up: the same frames now have a wet side.
         live.rings.wet.write(32, &wet_frames(32..64));
-        let fill = live.fill(&mut ramp, 1.0, 32, &mut out);
+        let fill = live.fill(&mut ramp, 1.0, 1.0, 32, &mut out);
         assert_eq!(
             fill,
             Fill {
@@ -1174,7 +1183,7 @@ pub(crate) mod tests {
         // Drained and finished: nothing repeats, nothing stalls.
         let mut out = vec![0.0f32; FILL * 2];
         assert_eq!(
-            live.fill(&mut ramp, 0.0, delivered, &mut out),
+            live.fill(&mut ramp, 0.0, 1.0, delivered, &mut out),
             Fill::default()
         );
         assert_eq!(live.occupied(delivered), 0);
@@ -1491,7 +1500,7 @@ pub(crate) mod tests {
         let deadline = Instant::now() + Duration::from_secs(30);
         while !live.is_finished(position) {
             assert!(Instant::now() < deadline, "the stream never ended");
-            let fill = live.fill(&mut ramp, 1.0, position, &mut out);
+            let fill = live.fill(&mut ramp, 1.0, 1.0, position, &mut out);
             if fill.frames == 0 {
                 thread::yield_now();
                 continue;

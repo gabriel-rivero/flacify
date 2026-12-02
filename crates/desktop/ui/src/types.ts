@@ -31,10 +31,14 @@ export type PlayerState = {
   position_secs: number;
   duration_secs: number;
   playing: boolean;
+  /** The output gain, 0.0 to 1.0 from the slider. */
+  volume: number;
   enhanced: boolean;
   has_enhanced: boolean;
   blocked: string | null;
   error: string | null;
+  /** What the window is waiting for, so a long open is not silence. */
+  loading: string | null;
 };
 
 export type ConfigView = {

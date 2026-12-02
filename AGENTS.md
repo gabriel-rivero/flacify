@@ -69,6 +69,16 @@ cargo test --workspace --all-targets
 python3 tools/check_docs.py --tests
 ```
 
+`check_docs.py` also validates the workflows and the packaging: a duplicate YAML key, a
+`tauri build` with no `working-directory`, an `upload-artifact` glob that names a directory,
+and a `PKGBUILD` install list that the tarball does not stage. Each of those shipped a
+broken release once. The one thing it cannot prove is that the bundler config produces an
+app on a given platform, so a change to `crates/desktop` also wants:
+
+```sh
+cd crates/desktop && ./ui/node_modules/.bin/tauri build --bundles app
+```
+
 Paste the result, do not summarise it as "passes". If a check was skipped, say so.
 
 ## Green tests are not "it works"

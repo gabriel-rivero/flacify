@@ -26,6 +26,11 @@ compiles. CI runs it where the tests already ran.
 import json
 import os
 import re
+
+try:
+    import yaml
+except ImportError:  # pragma: no cover - the message is the point
+    yaml = None
 import subprocess
 import sys
 import tomllib
@@ -367,6 +372,162 @@ def check_tests(files):
     return []
 
 
+WORKFLOWS = os.path.join(ROOT, ".github", "workflows")
+
+if yaml is None:
+    # The workflow check is the only thing needing YAML, and the CI runners install only
+    # `numpy scipy`. Failing loudly here would turn a missing package into a red docs job
+    # for an unrelated reason, so the check says what it needs instead.
+    class StrictLoader:  # type: ignore[no-redef]
+        pass
+else:
+    class StrictLoader(yaml.SafeLoader):
+        """A loader that refuses a duplicate key.
+
+        `yaml.safe_load` keeps the last one, which is how `fail_on_unmatched_files`
+        appearing twice parsed fine locally and made every GitHub run die in 0s with no
+        jobs.
+        """
+
+    def _no_duplicates(loader, node, deep=False):
+        mapping = {}
+        for key_node, value_node in node.value:
+            key = loader.construct_object(key_node, deep=deep)
+            if key in mapping:
+                raise yaml.constructor.ConstructorError(
+                    "while constructing a mapping",
+                    node.start_mark,
+                    f"found duplicate key {key!r}",
+                    key_node.start_mark,
+                )
+            mapping[key] = loader.construct_object(value_node, deep=deep)
+        return mapping
+
+    StrictLoader.add_constructor(
+        yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG, _no_duplicates
+    )
+
+
+def workflow_files():
+    """Every workflow, as (name, text)."""
+    try:
+        names = sorted(os.listdir(WORKFLOWS))
+    except FileNotFoundError:
+        return []
+    return [
+        (name, open(os.path.join(WORKFLOWS, name)).read())
+        for name in names
+        if name.endswith((".yml", ".yaml"))
+    ]
+
+
+def check_workflows(_files):
+    """The workflow files must be something GitHub will accept, and their paths must exist.
+
+    Each of these caught nothing until a release shipped broken four times: a duplicate
+    key (GitHub rejects the file, so no jobs run at all), a `working-directory` that is not
+    where the command expects, and an artifact glob that matches a directory instead of a
+    file.
+    """
+    if yaml is None:
+        return ["cannot check workflows: PyYAML is not installed (pip install pyyaml)"]
+    problems = []
+    for name, text in workflow_files():
+        try:
+            parsed = yaml.load(text, Loader=StrictLoader)
+        except yaml.YAMLError as error:
+            problems.append(f".github/workflows/{name}: {error}")
+            continue
+        if not isinstance(parsed, dict) or "jobs" not in parsed:
+            problems.append(f".github/workflows/{name}: no `jobs` key")
+            continue
+        for job_name, job in parsed["jobs"].items():
+            steps = job.get("steps", []) if isinstance(job, dict) else []
+            for index, step in enumerate(steps):
+                if not isinstance(step, dict):
+                    continue
+                where = f".github/workflows/{name}: {job_name} step {index + 1}"
+                directory = step.get("working-directory")
+                runs = str(step.get("run", ""))
+                # `tauri build` runs `beforeBuildCommand` in its working directory and
+                # resolves `frontendDist` against the config's folder. With no
+                # `working-directory` it runs at the repository root, where `npm run build`
+                # finds no package.json. That shipped once and cost a release.
+                if "tauri build" in runs and not isinstance(directory, str):
+                    problems.append(
+                        f"{where}: `tauri build` has no working-directory, so it runs at the "
+                        "repository root"
+                    )
+                if isinstance(directory, str):
+                    if not os.path.isdir(os.path.join(ROOT, directory)):
+                        problems.append(f"{where}: working-directory {directory!r} does not exist")
+                    elif "tauri build" in str(step.get("run", "")):
+                        # The bundler runs `beforeBuildCommand` from here, and resolves
+                        # `frontendDist` against the config's own folder. Both fail when the
+                        # directory is not the crate.
+                        config = os.path.join(ROOT, directory, "tauri.conf.json")
+                        if not os.path.isfile(config):
+                            problems.append(
+                                f"{where}: `tauri build` runs in {directory!r}, which has no tauri.conf.json"
+                            )
+                        elif not os.path.isdir(os.path.join(ROOT, directory, "ui")):
+                            problems.append(
+                                f"{where}: `tauri build` runs in {directory!r}, which has no ui/"
+                            )
+                # An upload glob whose last segment is a literal name cannot match a
+                # directory that the bundler writes one level down.
+                paths = step.get("path")
+                if isinstance(paths, str):
+                    for pattern in paths.splitlines():
+                        pattern = pattern.strip()
+                        if pattern and pattern.endswith("/*") and "target/" in pattern:
+                            parent = pattern[: -len("/*")]
+                            if os.path.isdir(os.path.join(ROOT, parent)):
+                                found = os.listdir(os.path.join(ROOT, parent))
+                                if any(os.path.isdir(os.path.join(ROOT, parent, entry)) for entry in found):
+                                    problems.append(
+                                        f"{where}: {pattern!r} is a directory, so nothing under it is published"
+                                    )
+    return problems
+
+
+def check_packaging(_files):
+    """What the Arch package installs must be what its tarball carries.
+
+    `package()` installed `app-icon.png` from a tarball that did not contain it, so the
+    Arch job failed and the whole release did not publish.
+    """
+    pkgbuild_path = os.path.join(ROOT, "packaging", "PKGBUILD")
+    release_path = os.path.join(WORKFLOWS, "release.yml")
+    if not os.path.isfile(pkgbuild_path) or not os.path.isfile(release_path):
+        return []
+    pkgbuild = open(pkgbuild_path).read()
+    release = open(release_path).read()
+    installed = set(re.findall(r'install -Dm\d+\d\d "\$srcdir/([^"]+)"', pkgbuild))
+    if not installed:
+        return ["packaging/PKGBUILD: `package()` installs nothing from $srcdir"]
+    # Every `cp <something> "$STAGE/"`, wherever the source lives: the tarball's contents
+    # are exactly what those lines put there.
+    staged = set()
+    for line in release.splitlines():
+        stripped = line.strip()
+        if not stripped.startswith("cp ") or "$STAGE" not in stripped:
+            continue
+        for token in stripped.split()[1:]:
+            # Any source except the destination itself; the last token is `"$STAGE/"` or
+            # an option, and neither names a staged file.
+            if token.startswith("$") or token.startswith('"$'):
+                continue
+            staged.add(os.path.basename(token))
+    missing = sorted(installed - staged)
+    if missing:
+        return [
+            "packaging/PKGBUILD installs files the release tarball does not stage: "
+            + ", ".join(missing)
+        ]
+    return []
+
+
 CHECKS = [
     ("links", check_links),
     ("index", check_index),
@@ -375,6 +536,8 @@ CHECKS = [
     ("deps", check_deps),
     ("modules", check_modules),
     ("status", check_status),
+    ("workflows", check_workflows),
+    ("packaging", check_packaging),
 ]
 
 
@@ -428,11 +591,36 @@ def self_test():
     # A Status line without a date is drift, and so is a missing one.
     assert check_status({os.path.join(DOCS, "a.md"): "Status: current\n"}), "an undated Status must be caught"
     assert check_status({os.path.join(DOCS, "a.md"): "Status: current, 2026-11-27.\n"}) == []
+    # A duplicate workflow key parses with `yaml.safe_load` and makes GitHub reject the
+    # whole file, so the loader must refuse it.
+    duplicate = "jobs:\n  a:\n    x: 1\n    x: 2\n"
+    try:
+        yaml.load(duplicate, Loader=StrictLoader)
+        raise AssertionError("a duplicate key must be rejected")
+    except yaml.YAMLError:
+        pass
+    assert yaml.load("jobs: {}\n", Loader=StrictLoader) == {"jobs": {}}
+    # `tauri build` with no working-directory runs at the repository root.
+    import tempfile as _tempfile
+    with _tempfile.TemporaryDirectory() as sandbox:
+        real = (WORKFLOWS, ROOT)
+        try:
+            globals()["WORKFLOWS"] = sandbox
+            globals()["ROOT"] = sandbox
+            write(os.path.join(sandbox, "w.yml"),
+                  "jobs:\n  j:\n    steps:\n      - run: tauri build\n")
+            found = check_workflows({})
+            assert any("no working-directory" in p for p in found), found
+        finally:
+            globals()["WORKFLOWS"], globals()["ROOT"] = real
     print("self-test ok")
 
 
 def main():
     if "--self-test" in sys.argv:
+        if yaml is None:
+            print("self-test needs PyYAML: pip install pyyaml")
+            return 1
         return self_test()
     files = relative_markdown()
     problems = []

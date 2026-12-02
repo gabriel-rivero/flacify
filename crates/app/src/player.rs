@@ -13,7 +13,7 @@
 //!
 //! Nothing here allocates, locks or logs: `fill` is called from the audio callback.
 
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use crate::frontier::{Frontier, CHUNK_FRAMES};
@@ -48,6 +48,16 @@ pub struct Controls {
     underrun_frames: AtomicU64,
     /// Set once the playhead has reached the end, so the window can advance a queue.
     at_end: AtomicBool,
+    /// Output gain, stored as `f32` bits because atomics of `f32` do not exist.
+    ///
+    /// Read once per fill and applied at the mixer's single write, so every path (whole
+    /// track, progressive, segmented, live) honours it and there is one place it happens.
+    gain: AtomicU32,
+}
+
+/// The f32 stored as bits.
+fn gain_bits(gain: f32) -> u32 {
+    gain.clamp(0.0, 2.0).to_bits()
 }
 
 impl Controls {
@@ -73,6 +83,16 @@ impl Controls {
     pub fn hold_promotion(&self) {
         self.auto_promote.store(false, Ordering::Relaxed);
     }
+    /// The output gain, 0.0 to 2.0. Read once per fill.
+    pub fn gain(&self) -> f32 {
+        f32::from_bits(self.gain.load(Ordering::Relaxed))
+    }
+
+    /// Set the output gain, clamped to the range the limiter's headroom assumes.
+    pub fn set_gain(&self, gain: f32) {
+        self.gain.store(gain_bits(gain), Ordering::Relaxed);
+    }
+
     pub fn is_playing(&self) -> bool {
         self.playing.load(Ordering::Relaxed)
     }
@@ -220,6 +240,7 @@ impl Mixer {
             promoted: AtomicBool::new(has_enhanced),
             underrun_frames: AtomicU64::new(0),
             at_end: AtomicBool::new(false),
+            gain: AtomicU32::new(gain_bits(1.0)),
         });
         let mixer = Self {
             source: Source::Whole {
@@ -258,6 +279,7 @@ impl Mixer {
             promoted: AtomicBool::new(false),
             underrun_frames: AtomicU64::new(0),
             at_end: AtomicBool::new(false),
+            gain: AtomicU32::new(gain_bits(1.0)),
         });
         let mixer = Self {
             source: Source::Progressive {
@@ -286,6 +308,7 @@ impl Mixer {
             promoted: AtomicBool::new(has_enhanced),
             underrun_frames: AtomicU64::new(0),
             at_end: AtomicBool::new(false),
+            gain: AtomicU32::new(gain_bits(1.0)),
         });
         let mixer = Self {
             source: Source::Segmented(reader),
@@ -314,6 +337,7 @@ impl Mixer {
             promoted: AtomicBool::new(false),
             underrun_frames: AtomicU64::new(0),
             at_end: AtomicBool::new(false),
+            gain: AtomicU32::new(gain_bits(1.0)),
         });
         let mixer = Self {
             source: Source::Live(source),
@@ -384,6 +408,8 @@ impl Mixer {
         }
         self.publish_wet_coverage(frames);
         self.promote_if_ready();
+        // One read for the whole fill: a slider moving mid-buffer would step the level.
+        let gain = self.controls.gain();
 
         let mut ramp = self.ramp;
         let mut position = self.controls.position.load(Ordering::Relaxed);
@@ -419,6 +445,7 @@ impl Mixer {
                         span,
                         channels,
                         target,
+                        gain,
                         |frame, channel| original[frame * channels + channel],
                         |frame, channel| enhanced[frame * channels + channel],
                     );
@@ -439,6 +466,7 @@ impl Mixer {
                         span,
                         channels,
                         target,
+                        gain,
                         |frame, channel| original[frame * channels + channel],
                         |frame, channel| original[frame * channels + channel],
                     );
@@ -462,6 +490,7 @@ impl Mixer {
                         span,
                         channels,
                         target,
+                        gain,
                         |frame, channel| original[frame * channels + channel],
                         |frame, channel| match chunk {
                             // `frame` is absolute; the chunk holds one second from its
@@ -506,6 +535,7 @@ impl Mixer {
                         span,
                         channels,
                         target,
+                        gain,
                         |frame, channel| segment.dry(frame - start, channel),
                         |frame, channel| segment.wet(frame - start, channel),
                     );
@@ -515,8 +545,13 @@ impl Mixer {
                 // Live: one stretch from the rings, and the playhead holds still for
                 // whatever the rings do not hold yet.
                 Source::Live(live) => {
-                    let fill =
-                        live.fill(&mut ramp, target, position, &mut out[written * channels..]);
+                    let fill = live.fill(
+                        &mut ramp,
+                        target,
+                        gain,
+                        position,
+                        &mut out[written * channels..],
+                    );
                     position += fill.frames;
                     written += fill.frames;
                     if fill.frames < want {
@@ -568,6 +603,7 @@ pub(crate) fn mix_stretch(
     want: usize,
     channels: usize,
     target: f32,
+    gain: f32,
     dry: impl Fn(usize, usize) -> f32,
     wet: impl Fn(usize, usize) -> f32,
 ) {
@@ -582,7 +618,8 @@ pub(crate) fn mix_stretch(
             } else {
                 dry
             };
-            out[(written + index) * channels + channel] = dry + (generated - dry) * ramp.value;
+            out[(written + index) * channels + channel] =
+                (dry + (generated - dry) * ramp.value) * gain;
         }
     }
 }
@@ -911,6 +948,72 @@ mod tests {
         let mut beyond = vec![0.0f32; 4_800];
         mixer.fill(&mut beyond);
         assert!(beyond.iter().all(|sample| sample.abs() < 1e-3));
+    }
+
+    #[test]
+    fn given_a_header_gain_when_the_mixer_fills_then_the_output_scales_and_both_sides_scale() {
+        // The slider multiplies the mixed sample, so the original and the generated side
+        // stay in the same relation: the A/B comparison must not change level with volume.
+        let frames = 4_800;
+        let original = vec![0.4f32; frames * 2];
+        let enhanced = vec![0.2f32; frames * 2];
+        let (mut mixer, controls) = Mixer::new(original, Some(enhanced), 2, 48_000);
+        controls.set_playing(true);
+        controls.hold_promotion();
+
+        // A track with a generated side starts on it (ADR-020), so unity reads the
+        // generated sample.
+        let mut at_unity = vec![0.0f32; 960];
+        mixer.fill(&mut at_unity);
+        assert!(
+            (at_unity[0] - 0.2).abs() < 1e-6,
+            "unity plays the generated side: {}",
+            at_unity[0]
+        );
+
+        controls.set_gain(0.5);
+        let mut at_half = vec![0.0f32; 960];
+        mixer.fill(&mut at_half);
+        assert!(
+            (at_half[0] - 0.1).abs() < 1e-6,
+            "half gain halves it: {}",
+            at_half[0]
+        );
+
+        // The original scales by the same factor, so the A/B comparison does not jump
+        // level when the slider moves.
+        controls.set_gain(1.0);
+        controls.use_enhanced.store(false, Ordering::Relaxed);
+        // The switch ramps over 8 ms, so read after it has settled rather than mid-fade.
+        let mut settle = vec![0.0f32; 960];
+        mixer.fill(&mut settle);
+        let mut dry = vec![0.0f32; 960];
+        mixer.fill(&mut dry);
+        assert!(
+            (dry[0] - 0.4).abs() < 1e-6,
+            "the original at unity: {}",
+            dry[0]
+        );
+        controls.set_gain(0.25);
+        let mut dry_quiet = vec![0.0f32; 960];
+        mixer.fill(&mut dry_quiet);
+        let ratio = dry_quiet[0] / dry[0];
+        assert!(
+            (ratio - 0.25).abs() < 1e-3,
+            "both sides scale together: {ratio}"
+        );
+    }
+
+    #[test]
+    fn given_a_gain_outside_the_range_when_set_then_it_is_clamped() {
+        let (_mixer, controls) = Mixer::new(vec![0.1f32; 960], None, 2, 48_000);
+        controls.set_gain(-1.0);
+        assert_eq!(controls.gain(), 0.0, "silence is the floor");
+        controls.set_gain(9.0);
+        assert!(
+            (controls.gain() - 2.0).abs() < 1e-6,
+            "the ceiling is the limiter's headroom"
+        );
     }
 
     #[test]

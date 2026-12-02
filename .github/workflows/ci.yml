@@ -47,6 +47,25 @@ jobs:
       - name: Generate scipy fixtures
         run: python3 tools/fixtures/gen.py
 
+      # Without this the frontend is only built at a tag, where a type error costs a release.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: crates/desktop/ui/package-lock.json
+
+      - name: Install the frontend
+        working-directory: crates/desktop/ui
+        run: npm ci
+
+      - name: Typecheck the frontend
+        working-directory: crates/desktop/ui
+        run: npx tsc --noEmit
+
+      - name: Build the frontend
+        working-directory: crates/desktop/ui
+        run: npm run build
+
       - name: Check formatting
         run: cargo fmt --all --check
 
@@ -134,6 +153,10 @@ jobs:
       # The self-test first: it proves the checker still catches the drift it claims to,
       # so a green run below means something. `AGENTS.md` asks contributors to add a case
       # here with any fix, and this is what makes that request real.
+      # The workflow check needs PyYAML, and without it would pass silently.
+      - name: Install the checker's dependencies
+        run: python3 -m pip install --quiet pyyaml
+
       - name: Check the checker itself
         run: python3 tools/check_docs.py --self-test
 

@@ -66,6 +66,9 @@ Commands (frontend calls the engine):
 | `play`, `pause`, `seek` | the transport |
 | `toggle` | the A/B switch, or set it explicitly |
 | `state` | a poll fallback |
+| `step` | next/prev: move the queue cursor and open what it lands on |
+| `volume` | read or set the output gain, and persist it |
+| `take_auto_advance` | whether a track ended and has not yet moved the queue |
 
 Event (engine tells the window): `state`, at 10 Hz, carrying position, duration, playing,
 which side is audible, whether the switch is available, and the engine's own error text.
@@ -93,6 +96,10 @@ Two figures, drawn on a canvas from numbers the engine already produces:
 - **Spectrum**: both sides at the playhead, from `spectrum::analyse`, with the region above
   the cutoff shaded. Below the cutoff the curves sit on top of each other; above it they
   part company. That is the product in one picture.
+
+A click on a library row sets `state.loading` before the engine opens the file, so the row
+and the transport answer at once; the open itself runs off the app lock, and a cold track
+starts on the original while the renderer fills behind it.
 
 Both poll at 5 Hz while a track plays. The audio callback never notifies anything, so the
 window asks; the alternative would put a lock on the audio thread.

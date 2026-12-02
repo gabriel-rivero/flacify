@@ -22,6 +22,8 @@
   let query: string = $state("");
   // The install prompt, when a click needed something that is not on disk yet.
   let install: "model" | "url" | null = $state(null);
+  /// The library row being opened, so a click has an immediate answer.
+  let opening: number | null = $state(null);
   // What to run once the install finishes, so the click is not lost: the user asked to
   // play or browse, and finishing the download should do what they asked.
   let afterInstall: (() => void) | null = null;
@@ -43,8 +45,9 @@
       return;
     }
     if (!needed || bytes === 0) {
-      // Nothing left to download: retry the click, and if that fails it is a real error.
-      after();
+      // Nothing left to install, so the failure is real. Say so instead of re-running the
+      // click: click, reject, "nothing to install", click again was a silent loop.
+      notice = "that failed, and there is nothing left to install — see the message below";
       return;
     }
     afterInstall = after;
@@ -63,6 +66,7 @@
     has_enhanced: false,
     blocked: null,
     error: null,
+    loading: null,
   });
 
   const empty = (): PlayerState => ({
@@ -75,6 +79,7 @@
     has_enhanced: false,
     blocked: null,
     error: null,
+    loading: null,
   });
 
   async function loadConfig() {
@@ -132,12 +137,16 @@
   }
 
   async function playTrack(index: number) {
+    // The row that was clicked gets a spinner while the engine opens the file. The backend
+    // also announces "opening <name>", which reaches the transport through `state.loading`;
+    // this one is what the list can show without waiting for a state tick.
+    opening = index;
+    view = "now";
     try {
       await invoke("open_local", {
         paths: tracks.map((track) => track.path),
         index,
       });
-      view = "now";
     } catch (error) {
       const message = String(error);
       if (message.includes("model is not installed")) {
@@ -145,6 +154,8 @@
         return;
       }
       notice = message;
+    } finally {
+      opening = null;
     }
   }
 
@@ -229,6 +240,27 @@
     }
   }
 
+  async function step(direction: "next" | "prev") {
+    busy = direction === "next" ? "next" : "previous";
+    try {
+      await invoke("step", { direction });
+    } catch (error) {
+      notice = String(error);
+    } finally {
+      busy = null;
+    }
+  }
+
+  async function setVolume(level: number) {
+    // Applied locally first so the slider does not stutter on the round trip.
+    state = { ...state, volume: level };
+    try {
+      await invoke("volume", { level });
+    } catch (error) {
+      notice = String(error);
+    }
+  }
+
   async function seek(seconds: number) {
     try {
       await invoke("seek", { seconds });
@@ -238,6 +270,21 @@
   }
 
   onMount(() => {
+    // The same keys the `egui` window uses, and the same guard: typing in search must not
+    // fire them.
+    const onKey = (event: KeyboardEvent) => {
+      const target = event.target as HTMLElement | null;
+      if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA")) return;
+      if (event.key === " ") {
+        event.preventDefault();
+        void control(state.playing ? "pause" : "play");
+      } else if (event.key === "n") {
+        void step("next");
+      } else if (event.key === "p") {
+        void step("prev");
+      }
+    };
+    window.addEventListener("keydown", onKey);
     void loadConfig();
     void loadSurfaces();
     // `FLACIFY_PROMPT` opens a prompt on start, so the modal can be checked on a machine
@@ -257,12 +304,31 @@
         // A missing prompt is the normal case; nothing to report.
       });
     let stop: (() => void) | undefined;
+    let autoclearing = false;
     void listen<PlayerState>("state", (event) => {
       state = { ...empty(), ...event.payload };
+      // A track that ended moves the queue forward by itself, because the app has no frame
+      // loop to notice. The command answers once per track, so this cannot cascade.
+      if (!autoclearing) {
+        autoclearing = true;
+        void invoke<boolean>("take_auto_advance")
+          .then((ended) => {
+            if (ended) void step("next");
+          })
+          .catch(() => {
+            // Nowhere to advance is not an error worth interrupting playback for.
+          })
+          .finally(() => {
+            autoclearing = false;
+          });
+      }
     }).then((unlisten) => {
       stop = unlisten;
     });
-    return () => stop?.();
+    return () => {
+      stop?.();
+      window.removeEventListener("keydown", onKey);
+    };
   });
 </script>
 
@@ -295,7 +361,14 @@
     {/if}
 
     {#if view === "local"}
-      <LocalView {tracks} {problems} {folder} onPlay={playTrack} onChooseFolder={chooseFolder} />
+      <LocalView
+        {tracks}
+        {problems}
+        {folder}
+        {opening}
+        onPlay={playTrack}
+        onChooseFolder={chooseFolder}
+      />
     {:else if view === "youtube"}
       <BrowseView
         items={remote}
@@ -317,7 +390,15 @@
     {/if}
   </main>
 
-  <Transport {state} onPlay={() => control("play")} onPause={() => control("pause")} onSeek={seek} onEnhanced={setEnhanced} />
+  <Transport
+    {state}
+    onPlay={() => control("play")}
+    onPause={() => control("pause")}
+    onSeek={seek}
+    onEnhanced={setEnhanced}
+    onStep={step}
+    onVolume={setVolume}
+  />
 </div>
 
 {#if install}

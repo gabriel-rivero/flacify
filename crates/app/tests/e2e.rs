@@ -167,6 +167,56 @@ fn given_no_peaks_and_no_buffer_when_the_waveform_is_built_then_it_is_empty_not_
 }
 
 #[test]
+fn given_a_session_when_it_is_cloned_then_the_copy_opens_the_same_install() {
+    // The desktop command opens a file on a worker thread with a *clone* of the session,
+    // so the window's state timer keeps running while it decodes. That only works if a
+    // clone is a cheap handle onto the same install, not a second worker.
+    let home = TempHome::new("clone");
+    let paths = home.paths();
+    fake_complete_install(&paths);
+    let session = Session::new(&paths, false).expect("a session");
+    let copy = session.clone();
+    assert_eq!(copy.model_id(), session.model_id(), "one model");
+    assert_eq!(copy.paths().root(), paths.root());
+    assert!(copy.is_ready(), "the copy sees the same install");
+}
+
+#[test]
+fn given_a_queue_when_a_row_is_clicked_then_the_cursor_moves_to_it() {
+    // Clicking a row must move the cursor, or "next" walks from the top instead of from
+    // where the listener is. The desktop command used to rebuild the queue at 0.
+    let home = TempHome::new("cursor");
+    let paths = home.paths();
+    for name in ["a.mp3", "b.mp3", "c.mp3"] {
+        std::fs::write(home.0.join(name), vec![0u8; 2_048]).expect("a file");
+    }
+    let files: Vec<PathBuf> = ["a.mp3", "b.mp3", "c.mp3"]
+        .iter()
+        .map(|name| home.0.join(name))
+        .collect();
+    let mut queue =
+        flacify::playlist::Queue::from_local(&files, &paths.downloads_dir()).expect("a queue");
+
+    assert_eq!(queue.cursor(), 0, "a fresh queue starts at the top");
+    queue.set_cursor(2).expect("the third row exists");
+    assert_eq!(queue.cursor(), 2);
+    assert!(!queue.advance(), "the last row has no next");
+    assert_eq!(queue.cursor(), 2, "advance past the end leaves the cursor");
+
+    queue.set_cursor(1).expect("the second row exists");
+    assert!(queue.advance(), "the second row has a next");
+    assert_eq!(queue.cursor(), 2);
+    assert!(queue.rewind(), "and a previous");
+    assert_eq!(queue.cursor(), 1);
+
+    assert!(
+        queue.set_cursor(9).is_none(),
+        "a row that is not in the queue must not move the cursor"
+    );
+    assert_eq!(queue.cursor(), 1, "a refused jump leaves the cursor alone");
+}
+
+#[test]
 fn given_a_partial_install_when_the_plan_is_asked_then_only_the_missing_step_is_listed() {
     let home = TempHome::new("partial");
     let paths = home.paths();

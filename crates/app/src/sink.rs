@@ -1265,7 +1265,7 @@ mod tests {
         let mut starved = 0;
         let deadline = Instant::now() + Duration::from_secs(10);
         while starved == 0 && Instant::now() < deadline {
-            let fill = source.fill(&mut ramp, 1.0, position, &mut out);
+            let fill = source.fill(&mut ramp, 1.0, 1.0, position, &mut out);
             if fill.frames == 0 {
                 thread::yield_now();
                 continue;

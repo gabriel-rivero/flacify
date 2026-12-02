@@ -7,12 +7,15 @@
     tracks,
     problems,
     folder,
+    opening,
     onPlay,
     onChooseFolder,
   }: {
     tracks: Track[];
     problems: string[];
     folder: string | null;
+    /// The row being opened, so a click answers immediately instead of looking ignored.
+    opening: number | null;
     onPlay: (index: number) => void;
     onChooseFolder: () => void;
   } = $props();
@@ -60,7 +63,12 @@
 
     <div class="list scroll">
       {#each tracks as track, index (track.path)}
-        <button class="row" onclick={() => onPlay(index)}>
+        <button
+          class="row"
+          class:pending={opening === index}
+          disabled={opening === index}
+          onclick={() => onPlay(index)}
+        >
           <span class="art">
             {#if track.art && art[track.art]}
               <img src={art[track.art]} alt="" />
@@ -68,7 +76,9 @@
           </span>
           <span class="title">{track.title}</span>
           <span class="weak artist">{track.artist ?? ""}</span>
-          <span class="weak time">{clock(track.duration_secs)}</span>
+          <span class="weak time">
+            {opening === index ? "opening…" : clock(track.duration_secs)}
+          </span>
         </button>
       {/each}
     </div>
@@ -130,6 +140,11 @@
 
   .row:hover {
     background: var(--raised);
+  }
+
+  .row.pending {
+    background: var(--raised);
+    color: var(--accent);
   }
 
   .art {

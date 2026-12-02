@@ -190,6 +190,17 @@ impl Queue {
         self.entries.get(index)
     }
 
+    /// Move the cursor to an entry, so a row clicked in a list becomes the current track.
+    ///
+    /// Returns `false` and leaves the cursor alone when `index` is not in the queue.
+    pub fn set_cursor(&mut self, index: usize) -> Option<()> {
+        if index >= self.entries.len() {
+            return None;
+        }
+        self.cursor = index;
+        Some(())
+    }
+
     pub fn next_index(&self) -> Option<usize> {
         (self.cursor + 1 < self.entries.len()).then_some(self.cursor + 1)
     }

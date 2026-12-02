@@ -33,12 +33,16 @@ use crate::sink::{self, SinkStats};
 use crate::source;
 
 /// The parts that survive one file: the worker, the cache, and the render settings.
+///
+/// Cheap to clone, because opening a file is long and must not hold the window's lock while
+/// it runs: a front end clones this and opens on a worker thread.
+#[derive(Clone)]
 pub struct Session {
     /// Kept so readiness can be asked again: the model may be installed after this opens.
-    paths: setup::Paths,
+    paths: Arc<setup::Paths>,
     worker: Arc<WorkerSession>,
     cache: Arc<Cache>,
-    model_id: String,
+    model_id: Arc<str>,
     splice: bool,
 }
 
@@ -184,10 +188,10 @@ impl Playback {
 impl Session {
     pub fn new(paths: &setup::Paths, splice: bool) -> Result<Self> {
         Ok(Self {
-            paths: paths.clone(),
+            paths: Arc::new(paths.clone()),
             worker: WorkerSession::new(worker_config(paths)),
             cache: Arc::new(Cache::new(paths.cache_dir())),
-            model_id: cache::model_id(&paths.models_dir()),
+            model_id: cache::model_id(&paths.models_dir()).into(),
             splice,
         })
     }
@@ -202,6 +206,11 @@ impl Session {
 
     pub fn model_id(&self) -> &str {
         &self.model_id
+    }
+
+    /// The install this session reads from, for a caller that needs the paths too.
+    pub fn paths(&self) -> &setup::Paths {
+        &self.paths
     }
 
     /// A render needs the worker; a cache hit or a full-band source does not.
@@ -228,7 +237,7 @@ impl Session {
             source_hash: cache::source_hash(file)?,
             window: render::WINDOW,
             overlap: render::OVERLAP,
-            model_id: self.model_id.clone(),
+            model_id: self.model_id.to_string(),
             splice: self.splice,
         };
         let key = fields.key();

@@ -159,7 +159,8 @@ jobs:
           # beside the desktop entry.
           STAGE=$(mktemp -d)
           cp target/release/flacify "$STAGE/"
-          cp packaging/flacify.desktop LICENSE "$STAGE/"
+          # The icon is installed by PKGBUILD, so it has to be in the tarball.
+          cp packaging/flacify.desktop packaging/app-icon.png LICENSE "$STAGE/"
           tar -czf "target/release/flacify-${VERSION}-x86_64.tar.gz" -C "$STAGE" .
 
       - uses: actions/upload-artifact@v4

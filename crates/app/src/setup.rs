@@ -304,6 +304,51 @@ impl Paths {
         })
     }
 
+    /// Put every file a finished install leaves on disk, without downloading anything.
+    ///
+    /// Exists so a test can reach the state a person reaches by installing: an end-to-end
+    /// test that has to fake the plan would not be testing the code that reads it.
+    // A test helper that must compile in every profile: `cfg(test)` is invisible to an
+    // integration test, and a feature would make `cargo test --list` disagree with `cargo
+    // test`. It has no caller in the shipped binary, which is what the allow says.
+    #[allow(dead_code)]
+    pub fn write_complete_install_fixture(&self) -> Result<()> {
+        let files: Vec<(PathBuf, Vec<u8>)> = vec![
+            (self.python_receipt(), b"python 3.12\n".to_vec()),
+            (self.venv_python(), b"#!/bin/sh\n".to_vec()),
+            (self.wheels_receipt(), wheels_manifest().into_bytes()),
+            (self.flashsr_sources(), b"class FlashSR: ...\n".to_vec()),
+            (self.worker_script(), b"print('worker')\n".to_vec()),
+            (self.flashsr_script(), b"print('flashsr')\n".to_vec()),
+            (self.worker_receipt(), worker_manifest().into_bytes()),
+            (self.managed_ytdlp(), b"yt-dlp (fake)\n".to_vec()),
+        ];
+        for (path, bytes) in files {
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            std::fs::write(&path, bytes)?;
+        }
+        // Sparse: the real weights are gigabytes and only their size is checked.
+        for (name, bytes) in WEIGHT_FILES {
+            let path = self.models_dir().join(name);
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            let file = std::fs::File::create(&path)?;
+            file.set_len(bytes)?;
+        }
+        let ids: Vec<String> = plan()
+            .iter()
+            .map(|step| format!("\"{}\"", step.id))
+            .collect();
+        std::fs::write(
+            self.state_file(),
+            format!("{{\"version\": 1, \"done\": [{}]}}", ids.join(", ")),
+        )?;
+        Ok(())
+    }
+
     /// Whether one step of [`plan`] is done and its output is on disk.
     ///
     /// The same test [`is_ready`] applies to `required` steps, exported per step so an

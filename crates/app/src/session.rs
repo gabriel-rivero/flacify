@@ -34,13 +34,12 @@ use crate::source;
 
 /// The parts that survive one file: the worker, the cache, and the render settings.
 pub struct Session {
+    /// Kept so readiness can be asked again: the model may be installed after this opens.
+    paths: setup::Paths,
     worker: Arc<WorkerSession>,
     cache: Arc<Cache>,
     model_id: String,
     splice: bool,
-    /// False when the model is not installed. A full-band file or a cache hit still plays;
-    /// anything that has to render asks for setup instead.
-    ready: bool,
 }
 
 /// The file needs a render and the model is not installed. Not a failure: `play` turns
@@ -185,11 +184,11 @@ impl Playback {
 impl Session {
     pub fn new(paths: &setup::Paths, splice: bool) -> Result<Self> {
         Ok(Self {
+            paths: paths.clone(),
             worker: WorkerSession::new(worker_config(paths)),
             cache: Arc::new(Cache::new(paths.cache_dir())),
             model_id: cache::model_id(&paths.models_dir()),
             splice,
-            ready: paths.is_ready(),
         })
     }
 
@@ -206,8 +205,16 @@ impl Session {
     }
 
     /// A render needs the worker; a cache hit or a full-band source does not.
+    /// Whether the model is installed, asked of the disk each time.
+    ///
+    /// Not cached: the window opens before the user installs from the modal, so a value
+    /// read at construction is wrong by the time the first file is played.
+    pub fn is_ready(&self) -> bool {
+        self.paths.is_ready()
+    }
+
     fn require_ready(&self) -> Result<()> {
-        if self.ready {
+        if self.is_ready() {
             Ok(())
         } else {
             Err(anyhow::Error::new(NeedsSetup))
@@ -593,7 +600,7 @@ impl Session {
     fn complete_entry(&self, key: &str, fields: &cache::Fields) -> Result<Option<cache::Segments>> {
         match self.cache.segments(key)? {
             Some(rendered) => Ok(Some(rendered)),
-            None if !self.ready => self.cache.find_segments(fields),
+            None if !self.is_ready() => self.cache.find_segments(fields),
             None => Ok(None),
         }
     }
@@ -609,7 +616,7 @@ impl Session {
         shown: FileInfo,
     ) -> Result<Playback> {
         let FileInfo { path, name, tags } = shown;
-        if self.ready && rendered.meta().source_hash.is_empty() {
+        if self.is_ready() && rendered.meta().source_hash.is_empty() {
             if let Err(error) = self.cache.annotate(key, fields) {
                 tracing::warn!(%error, "could not annotate the cache entry");
             }

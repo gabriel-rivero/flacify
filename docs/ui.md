@@ -84,8 +84,27 @@ second front end. The 10 Hz timer runs on its own thread, never on the callback.
 - **The window is not the truth.** Every value on screen comes from the engine; the shell
   holds no playback state of its own.
 
+## The now playing tab
+
+Two figures, drawn on a canvas from numbers the engine already produces:
+
+- **Waveform**: per-bar RMS of the whole track, from `waveform::for_playback`, with the
+  render frontier marked and the unrendered part dimmed. Click to seek.
+- **Spectrum**: both sides at the playhead, from `spectrum::analyse`, with the region above
+  the cutoff shaded. Below the cutoff the curves sit on top of each other; above it they
+  part company. That is the product in one picture.
+
+Both poll at 5 Hz while a track plays. The audio callback never notifies anything, so the
+window asks; the alternative would put a lock on the audio thread.
+
+## The install prompts
+
+One modal, two requests: the model (5.9 GB over eight steps) and `yt-dlp` (24 MB, one
+step). They are separate because they always were: `is_ready` ignores the URL tool, and a
+local-only listener must never meet a prompt for it. A failed click opens the prompt and
+then runs the click again, so finishing an install does what the click asked for.
+
 ## What is not here yet
 
-The spectrum and waveform canvases, the model install screen inside the app, and system
-capture (`sink`). The first two are Phase F and G of the plan; `sink` is parked with no
-UI, and `flacify sink` still works from a shell.
+System capture (`sink`). It is parked with no UI, and `flacify sink` still works from a
+shell.

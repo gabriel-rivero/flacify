@@ -10,7 +10,7 @@ on:
       version:
         description: Version to build (must equal the workspace version in Cargo.toml)
         required: true
-        default: "1.2.0"
+        default: "1.2.1"
 
 permissions:
   contents: write
@@ -214,53 +214,55 @@ jobs:
           merge-multiple: true
           path: dist
 
+      - name: List what will be published
+        run: ls -la dist
+
       - uses: softprops/action-gh-release@v2
         with:
           files: dist/*
           fail_on_unmatched_files: true
           body: |
-            flacify ${{ needs.version.outputs.value }}: the A/B button is a switch again, not a status line.
+            flacify ${{ needs.version.outputs.value }}: an app you can install from, and a band
+            that plays by default.
 
-            **"The button is stuck loading model for a long time even after the song started."** It
-            was, and for two reasons. `WorkerSession::is_loaded()` asked the worker with `try_lock`, and
-            a forward pass holds that lock for its whole duration — so a poll taken mid-render answered
-            "not loaded" about a worker that was working. That is the same bug `device()` had in 1.1.5,
-            one level down. On top of it, the button tested that load state *before* the side it plays,
-            and printed "Loading the model… 24 s" on a disabled button. The control read a load it
-            could not leave.
+            **The model was installed and the app still asked to install it.** The window built
+            its session before the install ran, and the session cached "the model is missing" at
+            construction, so a finished install left the app refusing to play. Readiness is asked
+            of the disk now, every time. An end-to-end test runs the sequence a person runs
+            (install, then play) and fails on the old behaviour with "the session still says the
+            model is missing after it was installed".
 
-            The switch and the status are now separate. The button names the side it will put in your
-            ears — "Hearing: original", "Hearing: generated top band" — and is enabled the moment
-            generated audio exists at the playhead. Whether the model is loading, and how far the
-            renderer has got, is a boxed panel under it: "loading the model… 7 s", then "generating ·
-            12 s of 268 s ready", then "generated to the playhead · 259 s of 268 s".
+            **Installs have a prompt instead of a sentence.** "Run `flacify setup`" is not
+            something a downloaded app can say. There is now a modal with the plan and its size
+            before it starts: 5.9 GB over eight steps for the model, and a separate 24 MB prompt
+            for `yt-dlp`, which a local-only listener never needs. Progress and cancel are its
+            own panel, and finishing an install runs the click that was waiting for it.
 
-            That last wording is deliberate. "Ready at the playhead" is not "ready": the first cut of
-            the panel said "generated audio ready · 268 s" beside a progress bar reading 4%, which
-            claims three minutes of audio that did not exist. It now says how much exists until the
-            render finishes.
+            That second prompt is why the YouTube error only appeared in the app: a Finder launch
+            does not inherit the shell's `PATH`, so the app never found `yt-dlp` that a terminal
+            could. It installs its own copy, which is what the prompt is for.
 
-            Verified on the reference Windows/CUDA box, release binary, on an uncached 268 s track:
-            while loading the button read "Hearing: original" and the panel "loading the model… 7 s"
-            at playhead 00:00; once playing the button read "Hearing: generated top band" and the panel
-            "generated to the playhead · 259 s of 268 s"; clicking it flipped the button to "Hearing:
-            original" while the panel kept its own state.
+            **The generated band plays by default.** A track used to spend its first seconds on
+            the original waiting out a 2 s margin, and a cached track never promoted at all. A
+            track with a generated side now plays it from the first frame the renderer has
+            reached, and the switch is how you hear the original. Measured on an uncached file:
+            "promoted automatically at 0.4 s", switch on generated, zero dropouts.
 
-            Liveness is now an `AtomicBool` set where the child starts and stops, so a forward pass
-            cannot make a running worker look unloaded. A render that has stopped is no longer
-            mistaken for a load in progress, so a failed load starts on the original instead of
-            waiting forever.
+            **The Now playing tab has the two figures.** A waveform with the render frontier
+            marked and the unrendered part dimmed, click to seek, and both spectra at the
+            playhead with the reconstructed region shaded. Below the cutoff the curves sit on top
+            of each other; above it they part company.
 
-            - **Windows:** `flacify-setup.exe` (per-user install, Start Menu shortcut) or the raw `flacify.exe`.
-            - **macOS:** `flacify.dmg` with `Flacify.app`. Nothing is signed yet; right-click, then Open,
-              or run `xattr -dr com.apple.quarantine /Applications/Flacify.app`.
+            - **macOS:** `flacify_${{ needs.version.outputs.value }}_aarch64.dmg`. Nothing is signed yet;
+              right-click, then Open, or run
+              `xattr -dr com.apple.quarantine /Applications/flacify.app`.
+            - **Windows:** `flacify-setup.exe` (per-user install) or the raw `flacify.exe`.
             - **Linux:** `flacify_${{ needs.version.outputs.value }}_amd64.deb` for Debian and Ubuntu, or
               `flacify-bin-${{ needs.version.outputs.value }}-1-x86_64.pkg.tar.zst` for Arch (`pacman -U`).
+            - **The CLI** is in each archive beside the app: `flacify enhance`, `play`, `sink`,
+              `batch`, `probe` and `diagnose` still work from a shell.
 
-            Everything from 1.1.5 is unchanged: playback still waits out a model load rather than
-            starting without it, the source cache rebuilds itself, and `flac::BLOCK` is 2304 with every
-            segment decoded back before it is accepted.
-
-            The weights are the FlashSR author's and carry no stated licence. The app downloads them
-            at first run, bundles and redistributes nothing, and this project's MIT licence covers its
-            own code only. A full-band file or an already-cached render plays without the model.
+            The weights are the FlashSR author's and carry no stated licence. The app downloads
+            them at first run and bundles and redistributes nothing; this project's MIT licence
+            covers its own code only. A full-band file or an already-cached render plays without
+            the model.

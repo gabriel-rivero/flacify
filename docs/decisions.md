@@ -566,3 +566,29 @@ a browsable library, and a player that forgets its folder every launch is not on
   version bump discards it rather than migrating.
 - `lofty` now reads album, year, track number, duration and embedded art, because a list
   with only title and artist is not a library.
+
+## ADR-020 — The generated band is the default, and the switch is the comparison
+
+**Status:** accepted, 2026-12-01.
+
+**Context:** ADR-012 starts playback on the original and promotes once the renderer is
+ahead, and the mixer waited two seconds of margin before promoting. In practice the first
+seconds of every track were the original for a reason no listener asked for, and on the
+segmented path (`auto_promote: false`) promotion never happened at all, so a cached track
+sat on the original until the switch was pressed.
+
+**Decision:**
+- A track that has a generated side plays it from the first frame the renderer has
+  reached. No margin beyond the renderer being level with the playhead.
+- The A/B switch is how a listener hears the original: pressing it is the comparison, and
+  it is the only thing that turns the original back on (ADR-017's rule that a control
+  carries only its own state, applied to the default).
+- `hold_promotion` still exists and still wins: a blind A/B run must not promote on its
+  own.
+
+**Consequences:**
+- The product is audible immediately rather than after a margin, which is the point of it.
+- A listener who preferred the original by default can press the switch; the choice
+  survives for the track because promotion happens once.
+- A track whose render has not reached the playhead still starts on the original, because
+  there is nothing else to play. That is ADR-012's rule, unchanged.

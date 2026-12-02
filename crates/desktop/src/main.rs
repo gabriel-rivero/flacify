@@ -33,6 +33,9 @@ struct App {
     error: Option<String>,
     /// An install in progress, so a second request joins it instead of starting another.
     install: Option<flacify::install::Running>,
+    /// A track to start on, from `FLACIFY_AUTOPLAY`, so the now-playing view can be
+    /// reached on a machine where a synthetic click never gets through.
+    autoplay: Option<PathBuf>,
 }
 
 impl App {
@@ -48,6 +51,7 @@ impl App {
             queue: None,
             error: None,
             install: None,
+            autoplay: std::env::var_os("FLACIFY_AUTOPLAY").map(PathBuf::from),
         })
     }
 }
@@ -411,6 +415,157 @@ fn seek(app: State<Shared>, seconds: f64) -> Result<(), String> {
     Ok(())
 }
 
+/// The whole track as per-bar RMS, plus where the render frontier is.
+///
+/// Computed from the same buffers the mixer plays, by the same function the `egui` window
+/// draws with, so the two front ends cannot disagree about the shape of a track.
+#[tauri::command]
+fn waveform(app: State<Shared>) -> Result<Waveform, String> {
+    let app = app
+        .lock()
+        .map_err(|_| "the app lock is poisoned".to_string())?;
+    let Some(playback) = &app.playback else {
+        return Ok(Waveform::default());
+    };
+    let engine = &playback.engine;
+    let peaks: &[flacify::source::SecondPeaks] = playback
+        .segments
+        .as_ref()
+        .map(|view| view.peaks.as_slice())
+        .unwrap_or(&[]);
+    // The engine's grid is at least one second per bar, sized for the `egui` window. The
+    // app draws much wider, so it asks for the finest grid the same bars can give: one
+    // column per two pixels of a 680 px panel is ~340, and the peaks are already per
+    // second, so no detail is invented.
+    let (bars, bar_frames) = flacify::waveform::for_playback(
+        engine.controls.frames,
+        engine.device_channels,
+        engine.device_rate,
+        &engine.display_original,
+        peaks,
+    );
+    let rate = engine.device_rate.max(1) as f64;
+    Ok(Waveform {
+        bars,
+        bar_secs: bar_frames as f64 / rate,
+        duration_secs: engine.controls.frames as f64 / rate,
+        // Where the renderer has reached, so the unrendered part can be dimmed. A
+        // segmented playback has no frontier at all: every segment it reads is already
+        // rendered, so the whole track is reached and nothing is dimmed.
+        frontier_secs: playback
+            .frontier
+            .as_ref()
+            .map(|frontier| frontier.ready_frames() as f64 / rate)
+            .unwrap_or(if playback.segments.is_some() {
+                engine.controls.frames as f64 / rate
+            } else {
+                0.0
+            }),
+        has_enhanced: engine.controls.has_enhanced(),
+    })
+}
+
+#[derive(Serialize, Default)]
+struct Waveform {
+    bars: Vec<f32>,
+    bar_secs: f64,
+    duration_secs: f64,
+    frontier_secs: f64,
+    has_enhanced: bool,
+}
+
+/// Both spectra at the playhead: what is playing, and what it is being compared with.
+///
+/// This is the picture that explains the product, so it reads the same two signals the
+/// mixer does rather than a re-decode.
+#[tauri::command]
+fn spectrum(app: State<Shared>) -> Result<Spectrum, String> {
+    let app = app
+        .lock()
+        .map_err(|_| "the app lock is poisoned".to_string())?;
+    let Some(playback) = &app.playback else {
+        return Ok(Spectrum::default());
+    };
+    let engine = &playback.engine;
+    let centre = engine.controls.position_frames();
+    let channels = engine.device_channels.max(1);
+    let window = flacify::spectrum::WINDOW;
+
+    // Two sources, because the two playback paths hold audio differently: the whole-track
+    // buffers when the track fits in memory, and the resident segment when it does not.
+    let (plain, enhanced) = match (&playback.segments, engine.display_original.len()) {
+        (Some(view), 0) => {
+            let resident = view.reader.segment_at(centre).as_ref().cloned();
+            match resident {
+                Some(segment) => {
+                    let start = centre
+                        .saturating_sub(window / 2)
+                        .min(segment.frames().saturating_sub(window));
+                    let mut dry = Vec::with_capacity(window * channels);
+                    let mut wet = Vec::with_capacity(window * channels);
+                    for frame in 0..window {
+                        for channel in 0..channels {
+                            let offset = start + frame;
+                            dry.push(segment.dry(offset, channel));
+                            wet.push(segment.wet(offset, channel));
+                        }
+                    }
+                    (
+                        flacify::spectrum::analyse(&dry, channels, window / 2),
+                        flacify::spectrum::analyse(&wet, channels, window / 2),
+                    )
+                }
+                None => (None, None),
+            }
+        }
+        (_, 0) => (None, None),
+        _ => (
+            flacify::spectrum::analyse(&engine.display_original, channels, centre),
+            engine
+                .display_generated
+                .as_ref()
+                .and_then(|generated| flacify::spectrum::analyse(generated, channels, centre)),
+        ),
+    };
+
+    let rate = engine.device_rate.max(1) as f64;
+    Ok(Spectrum {
+        cutoff_hz: playback.info.cutoff_hz,
+        sample_rate: engine.device_rate,
+        bins: plain.unwrap_or_default(),
+        enhanced_bins: enhanced.unwrap_or_default(),
+        window_hz: rate / 2.0,
+        bin_hz: rate / window as f64,
+    })
+}
+
+#[derive(Serialize, Default)]
+struct Spectrum {
+    /// dB per bin, the plain side.
+    bins: Vec<f32>,
+    /// dB per bin, the generated side, empty on a track with nothing generated.
+    enhanced_bins: Vec<f32>,
+    cutoff_hz: u32,
+    sample_rate: u32,
+    window_hz: f64,
+    bin_hz: f64,
+}
+
+/// The track `FLACIFY_AUTOPLAY` names, so the window can start on it.
+///
+/// Absent in a normal launch; the window starts on the library, as it should.
+#[tauri::command]
+fn autoplay(app: State<Shared>) -> Result<Option<String>, String> {
+    let mut app = app
+        .lock()
+        .map_err(|_| "the app lock is poisoned".to_string())?;
+    let Some(path) = app.autoplay.take() else {
+        return Ok(None);
+    };
+    app.adopt(&path).map_err(|error| format!("{error:#}"))?;
+    Ok(Some(path.display().to_string()))
+}
+
 /// Whether a prompt should be open when the window starts.
 ///
 /// Driven by `FLACIFY_PROMPT`, so the modal can be checked on a machine where a synthetic
@@ -675,6 +830,45 @@ fn main() {
     };
     // `--plan-test` prints what each install prompt would show, from the library the modal
     // calls, so the sizes and the done/needed flags are checkable without a click.
+    // `--wave-test <file>` opens a file and prints the two figures the now-playing tab
+    // draws, so the plot data can be checked without a screenshot.
+    if let Some(file) = std::env::args()
+        .nth(2)
+        .filter(|_| std::env::args().nth(1).as_deref() == Some("--wave-test"))
+    {
+        let mut app = App::new(paths).expect("an app");
+        app.adopt(Path::new(&file)).expect("opening the file");
+        std::thread::sleep(Duration::from_millis(800));
+        println!(
+            "segmented={}",
+            app.playback.as_ref().is_some_and(|p| p.segments.is_some())
+        );
+        if let Some(playback) = &app.playback {
+            let peaks = playback
+                .segments
+                .as_ref()
+                .map(|s| s.peaks.len())
+                .unwrap_or(0);
+            println!(
+                "peaks={peaks} display_original={}",
+                playback.engine.display_original.len()
+            );
+            let (bars, _) = flacify::waveform::for_playback(
+                playback.engine.controls.frames,
+                playback.engine.device_channels,
+                playback.engine.device_rate,
+                &playback.engine.display_original,
+                playback
+                    .segments
+                    .as_ref()
+                    .map(|s| s.peaks.as_slice())
+                    .unwrap_or(&[]),
+            );
+            println!("bars={} first={:?}", bars.len(), bars.first());
+        }
+        return;
+    }
+
     if std::env::args().nth(1).as_deref() == Some("--plan-test") {
         let steps = flacify::install::steps(&paths);
         println!("model install needed: {}", !paths.is_ready());
@@ -760,8 +954,9 @@ fn main() {
                             let controls = &playback.engine.controls;
                             std::thread::sleep(Duration::from_millis(1200));
                             println!(
-                                "after 1.2s: position={:.2}s underruns={}",
+                                "after 1.2s: position={:.2}s enhanced={} underruns={}",
                                 controls.position_secs(playback.engine.device_rate),
+                                controls.is_enhanced(),
                                 controls.underrun_frames()
                             );
                         }
@@ -820,6 +1015,9 @@ fn main() {
             state,
             artwork,
             startup_prompt,
+            autoplay,
+            waveform,
+            spectrum,
             install_plan,
             install_start,
             install_cancel

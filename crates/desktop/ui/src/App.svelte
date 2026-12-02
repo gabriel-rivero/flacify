@@ -10,6 +10,7 @@
   import BrowseView from "./BrowseView.svelte";
   import Transport from "./Transport.svelte";
   import InstallModal from "./InstallModal.svelte";
+  import Graphs from "./Graphs.svelte";
 
   type View = "local" | "youtube" | "now";
 
@@ -25,14 +26,30 @@
   // play or browse, and finishing the download should do what they asked.
   let afterInstall: (() => void) | null = null;
 
-  /// A failed call that needs the model opens the modal instead of just saying so.
-  function wantsModel(message: string): boolean {
-    return message.includes("model is not installed");
-  }
-
-  /// The same, for the one tool a URL needs.
-  function wantsYtDlp(message: string): boolean {
-    return message.includes("yt-dlp is not installed");
+  /// Open a prompt, but only if there is something to install.
+  ///
+  /// The engine answers "the model is not installed" from state it may have read before an
+  /// install finished, so the prompt asks the plan rather than trusting the error: an empty
+  /// prompt with nothing to install is the worst of both.
+  async function prompt(kind: "model" | "url", after: () => void) {
+    let needed = true;
+    let bytes = 0;
+    try {
+      const plan = await invoke<{ needed: boolean; bytes: number }>("install_plan", { kind });
+      needed = plan.needed;
+      bytes = plan.bytes;
+    } catch (failure) {
+      notice = String(failure);
+      return;
+    }
+    if (!needed || bytes === 0) {
+      // Nothing left to download: retry the click, and if that fails it is a real error.
+      after();
+      return;
+    }
+    afterInstall = after;
+    install = kind;
+    notice = null;
   }
   let busy: string | null = $state(null);
   let notice: string | null = $state(null);
@@ -123,10 +140,8 @@
       view = "now";
     } catch (error) {
       const message = String(error);
-      if (wantsModel(message)) {
-        afterInstall = () => void playTrack(index);
-        install = "model";
-        notice = null;
+      if (message.includes("model is not installed")) {
+        void prompt("model", () => void playTrack(index));
         return;
       }
       notice = message;
@@ -141,14 +156,10 @@
       notice = null;
     } catch (error) {
       const message = String(error);
-      if (wantsYtDlp(message)) {
-        afterInstall = () => void playRemote(item);
-        install = "url";
-        notice = null;
-      } else if (wantsModel(message)) {
-        afterInstall = () => void playRemote(item);
-        install = "model";
-        notice = null;
+      if (message.includes("yt-dlp is not installed")) {
+        void prompt("url", () => void playRemote(item));
+      } else if (message.includes("model is not installed")) {
+        void prompt("model", () => void playRemote(item));
       } else {
         notice = message;
       }
@@ -167,10 +178,8 @@
       notice = null;
     } catch (error) {
       const message = String(error);
-      if (wantsYtDlp(message)) {
-        afterInstall = () => void runSearch();
-        install = "url";
-        notice = null;
+      if (message.includes("yt-dlp is not installed")) {
+        void prompt("url", () => void runSearch());
       } else {
         notice = message;
       }
@@ -186,10 +195,8 @@
       notice = null;
     } catch (error) {
       const message = String(error);
-      if (wantsYtDlp(message)) {
-        afterInstall = () => void loadHome(label);
-        install = "url";
-        notice = null;
+      if (message.includes("yt-dlp is not installed")) {
+        void prompt("url", () => void loadHome(label));
       } else {
         notice = message;
       }
@@ -235,6 +242,13 @@
     void loadSurfaces();
     // `FLACIFY_PROMPT` opens a prompt on start, so the modal can be checked on a machine
     // where a synthetic click never reaches the webview.
+    void invoke<string | null>("autoplay")
+      .then((path) => {
+        if (path) view = "now";
+      })
+      .catch(() => {
+        // No autoplay track is the normal case.
+      });
     void invoke<string | null>("startup_prompt")
       .then((asked) => {
         if (asked === "model" || asked === "url") install = asked;
@@ -293,6 +307,9 @@
       <section class="now">
         <h1>{state.title ?? "Nothing playing"}</h1>
         <p class="weak">{state.artist ?? ""}</p>
+        {#if state.title}
+          <Graphs position={state.position_secs} playing={state.playing} onSeek={seek} />
+        {/if}
         {#if state.blocked}
           <p class="weak">{state.blocked}</p>
         {/if}

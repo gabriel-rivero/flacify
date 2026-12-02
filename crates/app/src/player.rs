@@ -23,10 +23,6 @@ use crate::segments::Reader;
 /// How long the switch takes, in seconds.
 const RAMP_SECS: f32 = 0.008;
 
-/// How far ahead of the playhead the frontier must be before automatic promotion, so the
-/// ramp never runs into the edge of what exists.
-const PROMOTE_MARGIN: usize = 2 * 48_000;
-
 /// The parts of playback the UI touches. Atomics, because the audio thread reads them
 /// without taking a lock.
 pub struct Controls {
@@ -369,7 +365,9 @@ impl Mixer {
             return;
         }
         let position = self.controls.position.load(Ordering::Relaxed);
-        if self.ready_frames() >= position + PROMOTE_MARGIN {
+        // Enhanced as soon as the renderer is level with the playhead: the generated band
+        // is the product, and a margin only plays the original for the first seconds.
+        if self.ready_frames() > position {
             self.controls.use_enhanced.store(true, Ordering::Relaxed);
             self.controls.promoted.store(true, Ordering::Relaxed);
         }
@@ -937,6 +935,26 @@ mod tests {
         let mut again = vec![0.0f32; 9_600];
         mixer.fill(&mut again);
         assert!(!controls.is_enhanced(), "promotion must happen only once");
+    }
+
+    #[test]
+    fn given_only_a_fraction_of_a_second_ready_when_played_then_the_generated_side_is_heard() {
+        // A track with almost nothing rendered still plays the generated side: the switch
+        // is for hearing the original, not for opting in to the product.
+        let frames = 8 * CHUNK_FRAMES;
+        let frontier = Frontier::new(frames);
+        // A quarter of a second, well under the two-second margin this replaces.
+        frontier.publish(0, vec![0.5f32; 12_000 * 2]);
+        let (mut mixer, controls) =
+            Mixer::progressive(vec![0.0f32; frames * 2], Arc::clone(&frontier), 2, 48_000);
+        controls.set_playing(true);
+
+        let mut out = vec![0.0f32; 9_600];
+        mixer.fill(&mut out);
+        assert!(
+            controls.is_enhanced(),
+            "the generated side is the product; it must play from the first frame it covers"
+        );
     }
 
     #[test]

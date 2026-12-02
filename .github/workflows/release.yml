@@ -242,7 +242,6 @@ jobs:
           # A missing dmg or deb is the failure this guards: publishing half a release
           # looks like success.
           fail_on_unmatched_files: true
-          fail_on_unmatched_files: true
           body: |
             flacify ${{ needs.version.outputs.value }}: an app you can install from, and a band
             that plays by default.

@@ -243,36 +243,20 @@ jobs:
           # looks like success.
           fail_on_unmatched_files: true
           body: |
-            flacify ${{ needs.version.outputs.value }}: an app you can install from, and a band
-            that plays by default.
+            flacify ${{ needs.version.outputs.value }}: the radio toggle is back, and the
+            now-playing figures keep up with the renderer.
 
-            **The model was installed and the app still asked to install it.** The window built
-            its session before the install ran, and the session cached "the model is missing" at
-            construction, so a finished install left the app refusing to play. Readiness is asked
-            of the disk now, every time. An end-to-end test runs the sequence a person runs
-            (install, then play) and fails on the old behaviour with "the session still says the
-            model is missing after it was installed".
+            **The radio toggle is back in the app window.** The Tauri front end replaced the
+            `egui` one without it. Tick `radio` beside the search box and a clicked YouTube
+            result seeds that song's `start_radio` mix as the queue instead of the single
+            video; a playlist URL still plays as a playlist.
 
-            **Installs have a prompt instead of a sentence.** "Run `flacify setup`" is not
-            something a downloaded app can say. There is now a modal with the plan and its size
-            before it starts: 5.9 GB over eight steps for the model, and a separate 24 MB prompt
-            for `yt-dlp`, which a local-only listener never needs. Progress and cancel are its
-            own panel, and finishing an install runs the click that was waiting for it.
-
-            That second prompt is why the YouTube error only appeared in the app: a Finder launch
-            does not inherit the shell's `PATH`, so the app never found `yt-dlp` that a terminal
-            could. It installs its own copy, which is what the prompt is for.
-
-            **The generated band plays by default.** A track used to spend its first seconds on
-            the original waiting out a 2 s margin, and a cached track never promoted at all. A
-            track with a generated side now plays it from the first frame the renderer has
-            reached, and the switch is how you hear the original. Measured on an uncached file:
-            "promoted automatically at 0.4 s", switch on generated, zero dropouts.
-
-            **The Now playing tab has the two figures.** A waveform with the render frontier
-            marked and the unrendered part dimmed, click to seek, and both spectra at the
-            playhead with the reconstructed region shaded. Below the cutoff the curves sit on top
-            of each other; above it they part company.
+            **The now-playing tab no longer blocks the window.** The waveform rescanned the
+            whole track five times a second while holding the app lock, on the Tauri main
+            thread, so the figures stuttered and the window waited on them. The bars are
+            scanned once per playback now, and both graph commands run off the main thread.
+            The generated spectrum also reads the render frontier on progressive playback,
+            so it appears as the renderer reaches the playhead instead of never.
 
             - **macOS:** `flacify_${{ needs.version.outputs.value }}_aarch64.dmg`. Nothing is signed yet;
               right-click, then Open, or run

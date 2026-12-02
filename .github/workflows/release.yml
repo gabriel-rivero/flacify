@@ -10,7 +10,7 @@ on:
       version:
         description: Version to build (must equal the workspace version in Cargo.toml)
         required: true
-        default: "1.2.1"
+        default: "1.2.2"
 
 permissions:
   contents: write

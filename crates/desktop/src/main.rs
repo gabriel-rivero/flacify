@@ -149,6 +149,8 @@ struct PlayerState {
     loading: Option<String>,
     /// The output gain, applied to each playback as it is installed.
     gain: f32,
+    /// Resolved when the file opened, so a poll clones it instead of reading tags.
+    cover: Option<flacify::library::Cover>,
 }
 
 impl App {
@@ -182,6 +184,7 @@ impl App {
             error: self.error.clone(),
             loading: self.loading.clone(),
             gain: self.gain,
+            cover: playback.info.cover.clone(),
         }
     }
 

@@ -71,6 +71,8 @@ pub struct TrackInfo {
     pub from_cache: bool,
     /// Loudness gain applied to the generated side, for the status line.
     pub gain_db: f64,
+    /// The picture the window draws for this track: embedded art, else a thumbnail.
+    pub cover: Option<crate::library::Cover>,
 }
 
 /// The file a playback belongs to: where it lives, the name the window shows, and its tags.
@@ -213,6 +215,15 @@ impl Session {
         &self.paths
     }
 
+    /// The cover a track resolves to under this install's art cache and downloads root.
+    fn cover(&self, path: &Path) -> Option<crate::library::Cover> {
+        crate::library::cover_for(
+            path,
+            &self.paths.downloads_dir(),
+            &crate::library::Index::art_dir(&self.paths),
+        )
+    }
+
     /// A render needs the worker; a cache hit or a full-band source does not.
     /// Whether the model is installed, asked of the disk each time.
     ///
@@ -280,6 +291,7 @@ impl Session {
                     device: "none".to_string(),
                     from_cache: false,
                     gain_db: 0.0,
+                    cover: self.cover(&path),
                 },
                 path,
                 live: None,
@@ -347,6 +359,7 @@ impl Session {
                     device: streamed.device,
                     from_cache: false,
                     gain_db: streamed.gain_db,
+                    cover: self.cover(&path),
                 },
                 path,
                 live: None,
@@ -442,6 +455,7 @@ impl Session {
                 device,
                 from_cache: false,
                 gain_db: 0.0,
+                cover: self.cover(&path),
             },
             path,
             live: None,
@@ -508,6 +522,7 @@ impl Session {
                 device,
                 from_cache: false,
                 gain_db: 0.0,
+                cover: self.cover(&path),
             },
             path,
             live: Some(LivePlayback {
@@ -581,6 +596,8 @@ impl Session {
                 device: device_label,
                 from_cache: false,
                 gain_db: 0.0,
+                // A capture device is not a file, so it has no tags and no thumbnail.
+                cover: None,
             },
             path: PathBuf::from(&captured_from),
             live: Some(LivePlayback {
@@ -669,6 +686,7 @@ impl Session {
                     },
                     from_cache: true,
                     gain_db: if has_enhanced { gain_db } else { 0.0 },
+                    cover: self.cover(&path),
                 },
                 path,
                 live: None,
@@ -695,6 +713,7 @@ impl Session {
                 device,
                 from_cache: true,
                 gain_db,
+                cover: self.cover(&path),
             },
             path,
             live: None,

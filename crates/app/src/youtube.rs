@@ -345,6 +345,16 @@ fn youtube_thumbnail(id: &str, webpage: &str) -> Option<String> {
     Some(format!("https://i.ytimg.com/vi/{id}/hqdefault.jpg"))
 }
 
+/// The thumbnail for a download, keyed by its `<downloads>/<video id>/` directory, so the
+/// cover costs no metadata fetch. A local path and a `url-` hash answer `None`.
+pub fn thumbnail_of_download(path: &Path, downloads: &Path) -> Option<String> {
+    let dir = path.parent()?;
+    if dir.parent() != Some(downloads) {
+        return None;
+    }
+    youtube_thumbnail(dir.file_name()?.to_str()?, "")
+}
+
 fn has_scheme(text: &str) -> bool {
     let text = text.get(..8).unwrap_or(text).to_ascii_lowercase();
     text.starts_with("http://") || text.starts_with("https://")
@@ -1187,6 +1197,29 @@ printf '%s\t%s\t%s\t%s\n' "FLACIFY-FETCH" "{wav}" "Some Title" "Some Artist"
         assert!(youtube_thumbnail("", "").is_none());
         assert!(youtube_thumbnail("url-0123abcd", "").is_none());
         assert!(youtube_thumbnail("not an id", "https://example.com/a").is_none());
+    }
+
+    #[test]
+    fn given_a_download_when_its_cover_is_asked_then_the_video_id_directory_names_the_thumbnail() {
+        let downloads = Path::new("/home/flacify/downloads");
+        let path = downloads.join("SM4tQcUt_mQ").join("SM4tQcUt_mQ.m4a");
+        assert_eq!(
+            thumbnail_of_download(&path, downloads),
+            Some("https://i.ytimg.com/vi/SM4tQcUt_mQ/hqdefault.jpg".to_string())
+        );
+    }
+
+    #[test]
+    fn given_a_local_file_or_a_url_hash_when_asked_for_a_cover_then_there_is_none() {
+        let downloads = Path::new("/home/flacify/downloads");
+        // Not under the downloads root at all.
+        assert_eq!(
+            thumbnail_of_download(Path::new("/music/song.flac"), downloads),
+            None
+        );
+        // A hash for a page we could not parse is not a video id.
+        let hashed = downloads.join("url-0123abcd").join("url-0123abcd.mp3");
+        assert_eq!(thumbnail_of_download(&hashed, downloads), None);
     }
 
     #[test]

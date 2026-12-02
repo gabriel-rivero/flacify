@@ -93,6 +93,13 @@ second front end. The 10 Hz timer runs on its own thread, never on the callback.
 
 ## The now playing tab
 
+A still cover above the two figures: the file's embedded artwork when it has one, else the
+YouTube thumbnail its video id addresses (ADR-021). The engine resolves which
+(`library::cover_for`) into one `Cover` in `PlayerState` when the playback is installed, so
+the poll carries a decision rather than a disk read. Embedded art is served by name through
+the `artwork` command; a thumbnail is a URL the window loads directly, which its CSP already
+allows. Video is out of scope for now; ADR-021 records what a future session starts from.
+
 Two figures, drawn on a canvas from numbers the engine already produces:
 
 - **Waveform**: per-bar RMS of the whole track, from `waveform::for_playback`, with the

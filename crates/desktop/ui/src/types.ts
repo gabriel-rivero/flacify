@@ -25,6 +25,11 @@ export type Scan = {
   problems: string[];
 };
 
+/** The picture the now-playing view draws, from the engine. */
+export type Cover =
+  | { kind: "art"; name: string }
+  | { kind: "remote"; url: string };
+
 export type PlayerState = {
   title: string | null;
   artist: string | null;
@@ -39,6 +44,8 @@ export type PlayerState = {
   error: string | null;
   /** What the window is waiting for, so a long open is not silence. */
   loading: string | null;
+  /** The now-playing cover: embedded art by name, or a thumbnail address. */
+  cover: Cover | null;
 };
 
 export type ConfigView = {

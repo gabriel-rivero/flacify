@@ -155,7 +155,7 @@ See [`docs/vision.md`](docs/vision.md).
 | [`docs/dependencies.md`](docs/dependencies.md) | crates in the tree and considered, model runtime, artifacts, licences |
 | [`docs/risks.md`](docs/risks.md) | risk register, kill criteria |
 | [`docs/backlog.md`](docs/backlog.md) | epics and issue drafts, in build order |
-| [`docs/decisions.md`](docs/decisions.md) | ADR-001 … ADR-020 with status and outcomes |
+| [`docs/decisions.md`](docs/decisions.md) | ADR-001 … ADR-021 with status and outcomes |
 | [`docs/measurements.md`](docs/measurements.md) | every number, with the machine and the date behind it |
 | [`docs/release-1.0.md`](docs/release-1.0.md) | the release checklist, and the evidence that closes each line |
 
@@ -166,7 +166,7 @@ any page that drifts.
 ## Start here
 
 ```sh
-cargo test --workspace --all-targets --features test-support   # 591 tests, no GPU, no audio device, no model, no Python
+cargo test --workspace --all-targets --features test-support   # 597 tests, no GPU, no audio device, no model, no Python
 python3 tools/check_docs.py --tests    # the docs still describe this tree
 ```
 

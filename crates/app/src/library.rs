@@ -197,6 +197,38 @@ fn row_for(path: &Path, modified: u64, bytes: u64, art_dir: &Path) -> TrackRow {
     }
 }
 
+/// What the now-playing view draws: a cached artwork file name, or a URL it loads itself.
+/// The window's CSP allows the YouTube image hosts, which is why `Remote` can be a plain
+/// address rather than something proxied through Rust.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum Cover {
+    Art { name: String },
+    Remote { url: String },
+}
+
+/// The cover for a playing file: embedded artwork wins, else the download's thumbnail.
+/// `downloads` is the root yt-dlp writes `<video id>/` into, which is how a fetched track
+/// finds its thumbnail and a local file resolves to none.
+pub fn cover_for(path: &Path, downloads: &Path, art_dir: &Path) -> Option<Cover> {
+    let tags = crate::decode::tags(path);
+    cover_from(tags.picture.as_deref(), path, downloads, art_dir)
+}
+
+/// `cover_for` with the embedded picture supplied, so both branches test without a tagged
+/// audio fixture.
+fn cover_from(
+    picture: Option<&[u8]>,
+    path: &Path,
+    downloads: &Path,
+    art_dir: &Path,
+) -> Option<Cover> {
+    if let Some(name) = picture.and_then(|bytes| store_art(bytes, art_dir)) {
+        return Some(Cover::Art { name });
+    }
+    crate::youtube::thumbnail_of_download(path, downloads).map(|url| Cover::Remote { url })
+}
+
 /// Write picture bytes under a content-addressed name, so two tracks on one album share
 /// one file. Returns the file name.
 fn store_art(picture: &[u8], art_dir: &Path) -> Option<String> {
@@ -337,6 +369,72 @@ mod tests {
     fn given_no_picture_when_stored_then_nothing_is_written() {
         let root = temp_root("art-empty");
         assert!(store_art(&[], &root.join("art")).is_none());
+    }
+
+    #[test]
+    fn given_embedded_art_when_a_cover_is_chosen_then_the_tag_picture_wins_over_the_thumbnail() {
+        // A download can carry both, so the precedence is what this pins.
+        let root = temp_root("cover-tag");
+        let art_dir = root.join("art");
+        let downloads = root.join("downloads");
+        let path = downloads.join("SM4tQcUt_mQ").join("SM4tQcUt_mQ.m4a");
+        let cover = cover_from(
+            Some(b"\x89PNG\r\n\x1a\npicture"),
+            &path,
+            &downloads,
+            &art_dir,
+        );
+        let Some(Cover::Art { name }) = cover else {
+            panic!("an embedded picture must be an Art cover, got {cover:?}");
+        };
+        assert!(art_dir.join(&name).exists(), "the picture is stored");
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn given_no_embedded_art_and_a_download_when_a_cover_is_chosen_then_the_thumbnail_is_used() {
+        let root = temp_root("cover-thumb");
+        let art_dir = root.join("art");
+        let downloads = root.join("downloads");
+        let path = downloads.join("SM4tQcUt_mQ").join("SM4tQcUt_mQ.m4a");
+        assert_eq!(
+            cover_from(None, &path, &downloads, &art_dir),
+            Some(Cover::Remote {
+                url: "https://i.ytimg.com/vi/SM4tQcUt_mQ/hqdefault.jpg".to_string()
+            })
+        );
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn given_a_cover_when_serialised_then_the_window_reads_kind_and_its_field() {
+        // The window switches on `kind` and reads `name` or `url`: the JSON is a contract
+        // across the crate boundary, so a field rename has to fail here.
+        let art = serde_json::to_string(&Cover::Art {
+            name: "abc.img".to_string(),
+        })
+        .expect("a cover");
+        assert_eq!(art, r#"{"kind":"art","name":"abc.img"}"#);
+        let remote = serde_json::to_string(&Cover::Remote {
+            url: "https://i.ytimg.com/vi/x/hqdefault.jpg".to_string(),
+        })
+        .expect("a cover");
+        assert_eq!(
+            remote,
+            r#"{"kind":"remote","url":"https://i.ytimg.com/vi/x/hqdefault.jpg"}"#
+        );
+    }
+
+    #[test]
+    fn given_no_embedded_art_and_a_local_file_when_a_cover_is_chosen_then_there_is_none() {
+        let root = temp_root("cover-none");
+        let art_dir = root.join("art");
+        let downloads = root.join("downloads");
+        assert_eq!(
+            cover_from(None, Path::new("/music/song.flac"), &downloads, &art_dir),
+            None
+        );
+        std::fs::remove_dir_all(root).ok();
     }
 
     #[test]

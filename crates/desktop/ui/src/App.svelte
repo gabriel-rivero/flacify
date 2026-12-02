@@ -69,6 +69,7 @@
     blocked: null,
     error: null,
     loading: null,
+    cover: null,
   });
 
   const empty = (): PlayerState => ({
@@ -82,6 +83,7 @@
     blocked: null,
     error: null,
     loading: null,
+    cover: null,
   });
 
   async function loadConfig() {
@@ -271,6 +273,38 @@
     }
   }
 
+  // The now-playing cover as something an <img> can load. A thumbnail address is used
+  // directly; embedded art is fetched once by its cache name through the `artwork`
+  // command, and an `artUrl` cache keeps a re-render from re-fetching the same picture.
+  let coverUrl: string | null = $state(null);
+  let artUrl: Record<string, string> = $state({});
+  let cover = $derived(state.cover);
+  $effect(() => {
+    const current = cover;
+    if (!current) {
+      coverUrl = null;
+      return;
+    }
+    if (current.kind === "remote") {
+      coverUrl = current.url;
+      return;
+    }
+    const cached = artUrl[current.name];
+    if (cached) {
+      coverUrl = cached;
+      return;
+    }
+    void invoke<string>("artwork", { name: current.name })
+      .then((url) => {
+        artUrl[current.name] = url;
+        coverUrl = url;
+      })
+      .catch(() => {
+        // A missing picture leaves the placeholder; nothing else is worth saying.
+        coverUrl = null;
+      });
+  });
+
   onMount(() => {
     // The same keys the `egui` window uses, and the same guard: typing in search must not
     // fire them.
@@ -389,6 +423,11 @@
       />
     {:else}
       <section class="now">
+        <span class="cover" class:empty={!coverUrl}>
+          {#if coverUrl}
+            <img src={coverUrl} alt="" />
+          {/if}
+        </span>
         <h1>{state.title ?? "Nothing playing"}</h1>
         <p class="weak">{state.artist ?? ""}</p>
         {#if state.title}
@@ -475,6 +514,25 @@
     justify-content: center;
     flex: 1;
     gap: 4px;
+  }
+
+  .cover {
+    width: 148px;
+    height: 148px;
+    border-radius: 8px;
+    overflow: hidden;
+    background: var(--raised);
+    flex: 0 0 auto;
+  }
+
+  .cover.empty {
+    display: none;
+  }
+
+  .cover img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
   }
 
   .now h1 {

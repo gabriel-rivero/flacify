@@ -592,3 +592,45 @@ sat on the original until the switch was pressed.
   survives for the track because promotion happens once.
 - A track whose render has not reached the playhead still starts on the original, because
   there is nothing else to play. That is ADR-012's rule, unchanged.
+
+---
+
+## ADR-021 — The now-playing picture is a still cover, not the video
+
+**Status:** accepted, 2026-12-02. Video is explicitly out of scope for now.
+
+**Context:** a YouTube track is fetched as audio only (ADR-016), and the now-playing view
+had nothing to draw but a title and the two graphs. The question was whether to render the
+video alongside the enhanced audio; the sync is the part that looks hard.
+
+It is not the hard part. The engine already reads both sides of the switch at the same
+absolute frame (`player.rs`, `live.rs`), and the segment path sets `D = 0`, so the playhead
+is the source timeline: `video_frame = position_frames / 48_000`. The `total_latency_secs`
+the panel prints is *read-ahead* within one source, not an offset between what is seen and
+heard. What is actually missing is a video path: no decoder in the tree (`Cargo.lock` has
+no `libvpx`, `dav1d` or `ffmpeg`; `symphonia` is audio only), and no media element in the
+webview. Unresolved and unmeasured: whether decoding video on the same GPU pushes the model
+past RTF 1.0 and forces passthrough — measured RTF is 0.75–0.84 on M1 (`measurements.md`),
+with no headroom proven under a video load.
+
+**Decision:**
+- **Show a still cover now; skip video.** The picture is the file's embedded artwork when
+  it has one, else the YouTube thumbnail addressed by the download's video id
+  (`i.ytimg.com/vi/<id>/hqdefault.jpg`, served straight to the window; the CSP already
+  allows that host, as the browse grid proves). The id needs no extra fetch: a download
+  lives in `<downloads>/<video id>/`, so the directory name is the key.
+- `library::cover_for` owns the choice: embedded art (stored once in the art cache by
+  content hash) wins over the thumbnail. `youtube::thumbnail_of_download` answers only for
+  a file under the downloads root with a real id, so a local file and a `url-` hash fall
+  through. One `Cover` value rides in `PlayerState`, computed once at install.
+- **If video comes back, this is the ground to start from:** the sync is `position / rate`
+  driven at the UI's poll rate, not `currentTime` set blindly; the GPU budget is the thing
+  to measure first, against the passthrough rule (ADR-012's spirit: never stutter); and a
+  large share of YouTube music is a static image, so the payoff needs checking before a
+  decoder is added.
+
+**Consequences:**
+- The now-playing view has a face with no new dependency, no decoder and no GPU cost.
+- The cover is a still, so it cannot fall out of sync or fight the renderer for the GPU.
+- A future video ADR starts from a stated baseline: sample-locked playhead available, no
+  decode path, GPU headroom unmeasured.

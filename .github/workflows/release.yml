@@ -223,12 +223,25 @@ jobs:
           merge-multiple: true
           path: dist
 
+      - name: Flatten the bundles
+        run: |
+          # The macOS and Linux artifacts keep the bundler's own layout
+          # (`bundle/dmg/...`, `bundle/deb/...`), and `merge-multiple` merges the
+          # artifact roots without flattening what is inside them. A glob of `dist/*`
+          # matched those directories and published neither file, which is how a release
+          # shipped without a dmg or a deb.
+          find dist -mindepth 2 -type f -exec mv -f {} dist/ \;
+          rm -rf dist/bundle
+
       - name: List what will be published
         run: ls -la dist
 
       - uses: softprops/action-gh-release@v2
         with:
           files: dist/*
+          # A missing dmg or deb is the failure this guards: publishing half a release
+          # looks like success.
+          fail_on_unmatched_files: true
           fail_on_unmatched_files: true
           body: |
             flacify ${{ needs.version.outputs.value }}: an app you can install from, and a band

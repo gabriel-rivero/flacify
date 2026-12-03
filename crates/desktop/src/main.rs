@@ -299,6 +299,7 @@ fn get_config(app: State<Shared>) -> Result<ConfigView, String> {
             .music_folder
             .as_ref()
             .map(|p| p.display().to_string()),
+        cookies_from_browser: app.config.cookies_from_browser.clone(),
     })
 }
 
@@ -306,6 +307,86 @@ fn get_config(app: State<Shared>) -> Result<ConfigView, String> {
 #[derive(Serialize)]
 struct ConfigView {
     music_folder: Option<String>,
+    cookies_from_browser: Option<String>,
+}
+
+/// A YouTube failure the window branches on: `kind` is a stable token, `message` is shown.
+#[derive(Serialize)]
+struct UrlError {
+    kind: String,
+    message: String,
+}
+
+impl UrlError {
+    fn other(message: impl Into<String>) -> Self {
+        Self {
+            kind: "other".to_string(),
+            message: message.into(),
+        }
+    }
+}
+
+impl From<anyhow::Error> for UrlError {
+    fn from(error: anyhow::Error) -> Self {
+        // A model that is not installed is not a yt-dlp problem, but it crosses the same
+        // boundary, so it keeps its own kind for the install prompt.
+        let kind = if format!("{error:#}").contains("model is not installed") {
+            "model"
+        } else {
+            youtube::classify(&error).as_str()
+        };
+        Self {
+            kind: kind.to_string(),
+            message: format!("{error:#}"),
+        }
+    }
+}
+
+/// One selectable browser, whether it is installed, and whether it is the saved choice.
+#[derive(Serialize)]
+struct BrowserView {
+    name: String,
+    label: String,
+    present: bool,
+    configured: bool,
+}
+
+#[tauri::command]
+fn cookie_browsers(app: State<Shared>) -> Result<Vec<BrowserView>, String> {
+    let app = app
+        .lock()
+        .map_err(|_| "the app lock is poisoned".to_string())?;
+    let configured = app.config.cookies_from_browser.clone();
+    Ok(flacify::browsers::available()
+        .into_iter()
+        .map(|browser| BrowserView {
+            name: browser.name.to_string(),
+            label: browser.label.to_string(),
+            present: browser.present,
+            configured: configured.as_deref() == Some(browser.name),
+        })
+        .collect())
+}
+
+#[tauri::command]
+fn set_cookies_from_browser(app: State<Shared>, browser: Option<String>) -> Result<(), String> {
+    let mut app = app
+        .lock()
+        .map_err(|_| "the app lock is poisoned".to_string())?;
+    let paths = app.paths.clone();
+    app.config
+        .set_cookies_from_browser(&paths, browser)
+        .map_err(|error| format!("{error:#}"))
+}
+
+/// One live request with the chosen browser, so the modal can say whether cookies work.
+#[tauri::command]
+async fn probe_url(browser: Option<String>) -> Result<String, UrlError> {
+    tauri::async_runtime::spawn_blocking(move || {
+        youtube::probe(browser.as_deref(), None).map_err(UrlError::from)
+    })
+    .await
+    .map_err(|error| UrlError::other(error.to_string()))?
 }
 
 #[tauri::command]
@@ -365,14 +446,14 @@ impl ScanView {
 }
 
 #[tauri::command]
-async fn search(query: String) -> Result<Vec<Remote>, String> {
+async fn search(query: String) -> Result<Vec<Remote>, UrlError> {
     tauri::async_runtime::spawn_blocking(move || {
         youtube::search(&query, 20)
             .map(|listed| listed.iter().map(Remote::from).collect::<Vec<_>>())
-            .map_err(|error| format!("{error:#}"))
+            .map_err(UrlError::from)
     })
     .await
-    .map_err(|error| error.to_string())?
+    .map_err(|error| UrlError::other(error.to_string()))?
 }
 
 /// The browse surfaces the home row offers, so one list defines what the window shows.
@@ -392,7 +473,7 @@ struct Surface {
 }
 
 #[tauri::command]
-async fn youtube_home(label: Option<String>) -> Result<Vec<Remote>, String> {
+async fn youtube_home(label: Option<String>) -> Result<Vec<Remote>, UrlError> {
     // The label names one entry of `BROWSE_SURFACES`; it is never a URL, so a caller
     // cannot turn the home row into a request for something else.
     let (name, query) = youtube::BROWSE_SURFACES
@@ -402,14 +483,19 @@ async fn youtube_home(label: Option<String>) -> Result<Vec<Remote>, String> {
             None => true,
         })
         .map(|(name, query)| (*name, *query))
-        .ok_or_else(|| format!("{} is not a browse surface", label.unwrap_or_default()))?;
+        .ok_or_else(|| {
+            UrlError::other(format!(
+                "{} is not a browse surface",
+                label.unwrap_or_default()
+            ))
+        })?;
     tauri::async_runtime::spawn_blocking(move || {
         youtube::browse(name, query, 24)
             .map(|listed| listed.iter().map(Remote::from).collect::<Vec<_>>())
-            .map_err(|error| format!("{error:#}"))
+            .map_err(UrlError::from)
     })
     .await
-    .map_err(|error| error.to_string())?
+    .map_err(|error| UrlError::other(error.to_string()))?
 }
 
 #[tauri::command]
@@ -484,11 +570,11 @@ async fn open_local(
 /// outside the lock and on a blocking thread. Holding the lock across them would freeze
 /// the transport and the state timer for the whole fetch.
 #[tauri::command]
-async fn open_url(app: State<'_, Shared>, url: String, radio: bool) -> Result<(), String> {
+async fn open_url(app: State<'_, Shared>, url: String, radio: bool) -> Result<(), UrlError> {
     let downloads = {
         let app = app
             .lock()
-            .map_err(|_| "the app lock is poisoned".to_string())?;
+            .map_err(|_| UrlError::other("the app lock is poisoned"))?;
         app.paths.downloads_dir()
     };
     let fetcher = app.clone();
@@ -501,32 +587,35 @@ async fn open_url(app: State<'_, Shared>, url: String, radio: bool) -> Result<()
         Ok::<_, anyhow::Error>((queue, resolved))
     })
     .await
-    .map_err(|error| error.to_string())?
-    .map_err(|error| format!("{error:#}"))?;
+    .map_err(|error| UrlError::other(error.to_string()))?
+    .map_err(UrlError::from)?;
 
     // Open before taking the lock, for the same reason `open_local` does: the decode and
     // any render happen here, and the state timer needs the mutex.
     let session = {
         let app = fetcher
             .lock()
-            .map_err(|_| "the app lock is poisoned".to_string())?;
+            .map_err(|_| UrlError::other("the app lock is poisoned"))?;
         app.session.clone()
     };
     let path = resolved.path.clone();
     let playback = tauri::async_runtime::spawn_blocking(move || {
-        session.open(&path).map_err(|error| format!("{error:#}"))
+        session
+            .open(&path)
+            .map_err(|error| anyhow::anyhow!("{error:#}"))
     })
     .await
-    .map_err(|error| error.to_string())?
+    .map_err(|error| UrlError::other(error.to_string()))?
+    .map_err(UrlError::from)
     .inspect_err(|error| {
         if let Ok(mut app) = fetcher.lock() {
-            app.error = Some(error.clone());
+            app.error = Some(error.message.clone());
         }
     })?;
 
     let mut app = fetcher
         .lock()
-        .map_err(|_| "the app lock is poisoned".to_string())?;
+        .map_err(|_| UrlError::other("the app lock is poisoned"))?;
     app.queue = Some(queue);
     app.install(playback, &resolved.path);
     Ok(())
@@ -1289,7 +1378,7 @@ fn main() {
         let listed = match tauri::async_runtime::block_on(youtube_home(Some(label.clone()))) {
             Ok(items) => items,
             Err(error) => {
-                eprintln!("{label}: FAILED {error}");
+                eprintln!("{label}: FAILED {}", error.message);
                 std::process::exit(1);
             }
         };
@@ -1381,6 +1470,9 @@ fn main() {
             search,
             youtube_surfaces,
             youtube_home,
+            cookie_browsers,
+            set_cookies_from_browser,
+            probe_url,
             open_local,
             open_url,
             play,

@@ -18,12 +18,32 @@ use crate::process;
 use crate::setup::{self, Paths};
 use crate::youtube;
 
-/// Write the report and return its path.
-pub fn run(out: Option<PathBuf>) -> Result<PathBuf> {
+/// Write the report and return its path. `probe` adds one live cookie check.
+pub fn run(out: Option<PathBuf>, probe: bool) -> Result<PathBuf> {
     let paths = Paths::discover()?;
     let out = out.unwrap_or_else(|| PathBuf::from("flacify-diagnose.txt"));
-    std::fs::write(&out, report(&paths)).with_context(|| format!("writing {}", out.display()))?;
+    let mut text = report(&paths);
+    if probe {
+        text.push_str(&probe_block(&paths));
+    }
+    std::fs::write(&out, text).with_context(|| format!("writing {}", out.display()))?;
     Ok(out)
+}
+
+/// The live cookie check, kept out of the default report so a bug report costs no request.
+fn probe_block(paths: &Paths) -> String {
+    let browser = youtube::browser_for(paths).unwrap_or_else(|| "none".to_string());
+    let mut text = String::from("\ncookie probe\n");
+    let _ = writeln!(text, "  browser {browser}");
+    match youtube::probe(None, None) {
+        Ok(title) => {
+            let _ = writeln!(text, "  ok      {title}");
+        }
+        Err(error) => {
+            let _ = writeln!(text, "  failed  {:?}: {error:#}", youtube::classify(&error));
+        }
+    }
+    text
 }
 
 pub fn report(paths: &Paths) -> String {
@@ -69,6 +89,23 @@ pub fn report_devices(paths: &Paths, devices: Result<device::DeviceList>) -> Str
         .map(|path| path.display().to_string())
         .unwrap_or_else(|| "missing (only a URL needs it)".to_string());
     let _ = writeln!(text, "yt-dlp   {ytdlp}");
+    // A browser configured for cookies, and whether its profile is on this machine, so a
+    // "sign in" report answers "is a cookie source even set" without a second question.
+    let cookies = match youtube::browser_for(paths) {
+        Some(name) => {
+            let detected = crate::browsers::available()
+                .into_iter()
+                .find(|browser| browser.name == name)
+                .is_some_and(|browser| browser.present);
+            if detected {
+                format!("{name} (profile found)")
+            } else {
+                format!("{name} (configured; profile not found)")
+            }
+        }
+        None => "none".to_string(),
+    };
+    let _ = writeln!(text, "cookies  {cookies}");
     // ffmpeg decides whether a fetch asks for a FLAC transcode or the container as served,
     // so a bug report about a URL needs it as much as yt-dlp's own path.
     let ffmpeg = process::find_on_path("ffmpeg")

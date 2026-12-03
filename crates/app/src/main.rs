@@ -14,9 +14,9 @@ static ALLOCATOR: alloc_counter::Counting = alloc_counter::Counting;
 // The engine lives in the library half of the package so a second front end can call it.
 // Re-exported here so the binary's own `crate::device`, `crate::session`, … still resolve.
 pub use flacify::{
-    ab, batch, cache, decode, device, flac, frontier, limit, live, loudness, player, playlist,
-    process, render, render_status, segments, session, setup, sink, source, spectrum, splice, wav,
-    waveform, youtube,
+    ab, batch, browsers, cache, decode, device, flac, frontier, limit, live, loudness, player,
+    playlist, process, render, render_status, segments, session, setup, sink, source, spectrum,
+    splice, wav, waveform, youtube,
 };
 
 mod cli;
@@ -89,8 +89,8 @@ fn main() -> Result<()> {
             export,
         }) => commands::ab::run(&file, trials, seed, export.as_deref()),
         Some(Command::Cache { evict, cap_gb }) => commands::cache::run(evict, cap_gb),
-        Some(Command::Diagnose { out }) => {
-            let path = diagnose::run(out)?;
+        Some(Command::Diagnose { out, probe }) => {
+            let path = diagnose::run(out, probe)?;
             println!("wrote {}", path.display());
             Ok(())
         }

@@ -23,6 +23,10 @@ pub struct Config {
     pub volume: f32,
     /// Window size in points, so a resized window stays resized.
     pub window: Option<Window>,
+    /// The browser whose cookies yt-dlp should read, by yt-dlp's own name (`chrome`,
+    /// `safari`, …). A name, never a cookie blob: yt-dlp re-reads the live browser store
+    /// each run, so an expired sign-in is fixed by signing in again, not re-exporting.
+    pub cookies_from_browser: Option<String>,
 }
 
 /// A window geometry, in points.
@@ -39,6 +43,7 @@ impl Default for Config {
             last_track: None,
             volume: 1.0,
             window: None,
+            cookies_from_browser: None,
         }
     }
 }
@@ -83,6 +88,18 @@ impl Config {
         self.music_folder = Some(folder.to_path_buf());
         self.save(paths)
     }
+
+    /// Remember (or clear) the browser yt-dlp reads cookies from, and save.
+    pub fn set_cookies_from_browser(
+        &mut self,
+        paths: &Paths,
+        browser: Option<String>,
+    ) -> Result<()> {
+        self.cookies_from_browser = browser
+            .map(|name| name.trim().to_string())
+            .filter(|name| !name.is_empty());
+        self.save(paths)
+    }
 }
 
 #[cfg(test)]
@@ -116,6 +133,23 @@ mod tests {
             Config::load(&paths).music_folder,
             Some(PathBuf::from("/music"))
         );
+    }
+
+    #[test]
+    fn given_a_browser_when_saved_and_loaded_then_it_is_remembered() {
+        let paths = Paths::at(temp_root("cookies-roundtrip"));
+        let mut config = Config::load(&paths);
+        config
+            .set_cookies_from_browser(&paths, Some("  chrome ".to_string()))
+            .expect("saving");
+        assert_eq!(
+            Config::load(&paths).cookies_from_browser.as_deref(),
+            Some("chrome")
+        );
+        config
+            .set_cookies_from_browser(&paths, Some("   ".to_string()))
+            .expect("clearing");
+        assert_eq!(Config::load(&paths).cookies_from_browser, None);
     }
 
     #[test]

@@ -7,6 +7,7 @@
 pub mod ab;
 pub mod alloc_counter;
 pub mod batch;
+pub mod browsers;
 pub mod cache;
 pub mod config;
 pub mod decode;

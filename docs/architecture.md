@@ -1,6 +1,6 @@
 # Architecture
 
-Status: current for v1.0, checked against the code 2026-12-02. Where the ADRs described
+Status: current for v1.0, checked against the code 2026-12-03. Where the ADRs described
 a plan the code has since replaced (ADR-002's ONNX Runtime, for one), this page records
 what the code does and names the ADR that changed it; the decisions themselves are in
 [`decisions.md`](decisions.md).
@@ -336,7 +336,8 @@ surface lives in the library, so a second front end can call `Session`, `AudioEn
 | `segments.rs` | segmented playback: the callback reads decoded FLAC segments, not a track |
 | `source.rs` | the source tier: one sequential pass writes 48 kHz stereo FLAC segments |
 | `cache.rs` | the render cache: keys, manifests, eviction, claims |
-| `config.rs` | the settings file: the library folder, the volume, the window size |
+| `config.rs` | the settings file: the library folder, the volume, the window size, the cookie browser |
+| `browsers.rs` | which browsers have a profile on this machine, for `--cookies-from-browser` |
 | `install.rs` | provisioning with no window: the plan, its progress and its cancel, as events |
 | `library.rs` | the local index: a folder walked into tagged rows, rescanned by mtime; `cover_for` picks the now-playing picture (embedded art, else thumbnail) |
 | `frontier.rs` | the render frontier: audio that exists, published one second at a time |
@@ -348,7 +349,7 @@ surface lives in the library, so a second front end can call `Session`, `AudioEn
 | `batch.rs` | a folder rendered one file at a time |
 | `setup.rs` | first-run provisioning: `uv`, CPython, wheels, weights, `yt-dlp`, resumable state |
 | `process.rs` | running another program: one child, its output read as it arrives, killed on cancel, `CREATE_NO_WINDOW` on Windows so it never flashes a console (ADR-022) |
-| `youtube.rs` | a URL as a source: `yt-dlp` fetches the audio or lists a playlist, then the pipeline gets a file |
+| `youtube.rs` | a URL as a source: `yt-dlp` fetches the audio or lists a playlist, then the pipeline gets a file. Reads cookies by browser name, classifies failures, and retries transient ones with backoff |
 | `playlist.rs` | the queue: folder, `.m3u`/`.m3u8`/`.pls` and yt-dlp listings as entries, one cursor |
 | `ui.rs` | the egui window: one toggle, one transport, progress, the truth about enhancement (binary only) |
 | `spectrum.rs` | two spectra of the same moment, so the switch shows what it does |

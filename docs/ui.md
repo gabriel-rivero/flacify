@@ -1,6 +1,6 @@
 # The app window
 
-Status: current, 2026-12-02.
+Status: current, 2026-12-03.
 
 What `Flacify.app` opens into, and how it talks to the engine. The engine itself is
 [`architecture.md`](architecture.md); this page is the shell around it.
@@ -66,6 +66,9 @@ Commands (frontend calls the engine):
 | `scan_library` | rescan the configured folder |
 | `search` | library text to YouTube results, via yt-dlp |
 | `youtube_home` | a browse surface |
+| `cookie_browsers` | the browsers yt-dlp can read, and whether each is installed or chosen |
+| `set_cookies_from_browser` | remember (or clear) the browser whose cookies a fetch reads |
+| `probe_url` | one live request with a chosen browser, so the modal can say whether cookies work |
 | `open_local`, `open_url` | build a queue and start playback; `open_url` takes a `radio` flag that seeds a mix from the video |
 | `play`, `pause`, `seek` | the transport |
 | `toggle` | the A/B switch, or set it explicitly |
@@ -76,6 +79,12 @@ Commands (frontend calls the engine):
 
 Event (engine tells the window): `state`, at 10 Hz, carrying position, duration, playing,
 which side is audible, whether the switch is available, and the engine's own error text.
+
+The YouTube commands reject with a typed `{ kind, message }` (`bot_check`, `cookies_stale`,
+`missing_tool`, `network`, `model`, `other`), so the window branches on the value rather than
+matching stderr. A `missing_tool` opens the install modal; `bot_check` or `cookies_stale`
+opens the cookie modal (`CookieModal.svelte`), which lists only the browsers found on the
+machine, tests one with `probe_url`, and remembers it with `set_cookies_from_browser`.
 
 `state` is assembled from the same atomics the `egui` window reads
 ([`architecture.md`](architecture.md) §"Threads"), so the audio path is unchanged by the

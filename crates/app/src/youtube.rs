@@ -11,6 +11,7 @@
 
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use anyhow::{Context, Result};
 
@@ -25,6 +26,14 @@ const YTDLP_ENV: &str = "FLACIFY_YTDLP";
 /// "nothing is installed" must be able to say so without touching the real home. Nothing
 /// in the app reads it.
 const NO_MANAGED_ENV: &str = "FLACIFY_NO_MANAGED_TOOLS";
+
+/// Which browser yt-dlp reads cookies from, by name. Overrides the saved setting, the way
+/// `FLACIFY_YTDLP` overrides the binary. Blank is "none".
+const COOKIES_ENV: &str = "FLACIFY_COOKIES_FROM_BROWSER";
+
+/// A stable public video the auth probe fetches, so "the cookies work" is a real request
+/// rather than a check that only proves the binary runs.
+const PROBE_URL: &str = "https://www.youtube.com/watch?v=dQw4w9WgXcQ";
 
 /// The container we ask for when ffmpeg is available. FLAC is in `symphonia`'s feature
 /// list, is lossless so nothing is thrown away before the model sees it, and is written by
@@ -227,15 +236,19 @@ pub fn enumerate(url: &str, cancel: Option<&Cancel>) -> Result<Vec<Listed>> {
         "{LIST_SENTINEL}\t%(id)s\t%(webpage_url,url)s\t%(title)s\t%(uploader,channel)s\t\
          %(duration)s\t%(thumbnail)s"
     );
-    let args = [
-        "--flat-playlist",
-        "--no-warnings",
-        "--print",
-        fields.as_str(),
-        "--",
-        url,
-    ];
-    let finished = process::run_streaming(&program, &args, cancel, &mut |_| {})
+    let cookies = cookie_args();
+    let args = with_cookies(
+        &cookies,
+        vec![
+            "--flat-playlist",
+            "--no-warnings",
+            "--print",
+            fields.as_str(),
+            "--",
+            url,
+        ],
+    );
+    let finished = spawn_retried(&program, &args, cancel, &mut |_| {})
         .with_context(|| format!("listing {url}"))?;
 
     let youtube_source = is_youtube(url);
@@ -428,6 +441,207 @@ fn find_ytdlp_with(managed: Option<&Path>) -> Option<PathBuf> {
     process::find_on_path("yt-dlp")
 }
 
+/// The browser name to use: the env var, else the saved config. `None` means anonymous.
+///
+/// Reads the config from disk here rather than taking it as a parameter, the same way
+/// [`find_ytdlp`] discovers the tool it runs: every entry point (CLI and window) then picks
+/// up the setting without threading it through the queue API. `FLACIFY_COOKIES_FROM_BROWSER`
+/// is the test lever, exactly like `FLACIFY_YTDLP`.
+fn cookie_browser() -> Option<String> {
+    crate::setup::Paths::discover()
+        .ok()
+        .and_then(|paths| browser_for(&paths))
+}
+
+/// The configured browser for a known install: env, else the config at `paths`.
+pub fn browser_for(paths: &crate::setup::Paths) -> Option<String> {
+    let env = std::env::var(COOKIES_ENV).ok();
+    let saved = crate::config::Config::load(paths).cookies_from_browser;
+    resolve_browser(env.as_deref(), saved.as_deref())
+}
+
+/// Precedence: a non-blank env value, then a non-blank saved value, else none.
+fn resolve_browser(env: Option<&str>, saved: Option<&str>) -> Option<String> {
+    [env, saved]
+        .into_iter()
+        .flatten()
+        .map(str::trim)
+        .find(|name| !name.is_empty())
+        .map(str::to_string)
+}
+
+/// `--cookies-from-browser <name>` when a browser is configured, else nothing.
+fn cookie_args() -> Vec<String> {
+    cookie_browser()
+        .map(|browser| vec!["--cookies-from-browser".to_string(), browser])
+        .unwrap_or_default()
+}
+
+/// Lead `args` with the cookie flags, when there are any.
+fn with_cookies<'a>(cookies: &'a [String], args: Vec<&'a str>) -> Vec<&'a str> {
+    let mut all: Vec<&str> = cookies.iter().map(String::as_str).collect();
+    all.extend(args);
+    all
+}
+
+/// What a yt-dlp failure means, so a caller reacts without matching raw stderr.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UrlProblem {
+    /// YouTube wants a signed-in session: the bot check or an age/login gate.
+    BotCheck,
+    /// A browser was configured but its cookies could not be read or have expired.
+    CookiesStale,
+    /// yt-dlp itself is missing.
+    MissingTool,
+    /// A transient network or rate-limit failure worth retrying.
+    Network,
+    /// Anything else.
+    Other,
+}
+
+impl UrlProblem {
+    /// The stable token the window branches on.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            UrlProblem::BotCheck => "bot_check",
+            UrlProblem::CookiesStale => "cookies_stale",
+            UrlProblem::MissingTool => "missing_tool",
+            UrlProblem::Network => "network",
+            UrlProblem::Other => "other",
+        }
+    }
+
+    fn is_transient(self) -> bool {
+        matches!(self, UrlProblem::BotCheck | UrlProblem::Network)
+    }
+}
+
+/// Classify a yt-dlp failure by the text it left in the error.
+///
+/// A miss returns `Other`, so a stale phrase degrades to "not classified" rather than a
+/// wrong action. `unsupported browser specified` is confirmed live (yt-dlp 2026.10.26); the
+/// bot-check wording is the documented form and may need extending when a real one differs.
+pub fn classify(error: &anyhow::Error) -> UrlProblem {
+    let text = format!("{error:#}").to_ascii_lowercase();
+    let has = |needle: &str| text.contains(needle);
+    if has("yt-dlp is not installed") {
+        return UrlProblem::MissingTool;
+    }
+    if has("cookies are no longer valid")
+        || has("cookies have expired")
+        || has("failed to decrypt")
+        || has("unsupported browser specified")
+        || (has("cookie") && has("does not exist"))
+    {
+        return UrlProblem::CookiesStale;
+    }
+    if has("sign in to confirm")
+        || has("not a bot")
+        || has("confirm your age")
+        || has("requires login")
+        || has("login required")
+        || has("sign in to view")
+    {
+        return UrlProblem::BotCheck;
+    }
+    if has("http error 429")
+        || has("rate limit")
+        || has("timed out")
+        || has("unable to download")
+        || has("temporary failure")
+        || has("connection")
+    {
+        return UrlProblem::Network;
+    }
+    UrlProblem::Other
+}
+
+/// How many times to try in total, and the backoff bounds between tries.
+const RETRY_ATTEMPTS: u8 = 3;
+const RETRY_BASE: Duration = Duration::from_millis(500);
+const RETRY_MAX: Duration = Duration::from_secs(8);
+
+/// The delay before retry `attempt` (1-based): doubling from `RETRY_BASE`, capped.
+fn retry_delay(attempt: u8) -> Duration {
+    let factor = 1u32 << u32::from(attempt.saturating_sub(1).min(5));
+    (RETRY_BASE * factor).min(RETRY_MAX)
+}
+
+/// Run `op`, retrying only transient failures (bot check, network) with bounded backoff.
+///
+/// `sleep` is injected so a test counts attempts without waiting. A cancelled token stops
+/// the retries rather than sleeping through them.
+fn retry<T>(
+    cancel: Option<&Cancel>,
+    mut op: impl FnMut() -> Result<T>,
+    sleep: &mut dyn FnMut(Duration),
+) -> Result<T> {
+    let mut attempt = 0u8;
+    loop {
+        match op() {
+            Ok(value) => return Ok(value),
+            Err(error) => {
+                attempt = attempt.saturating_add(1);
+                if attempt >= RETRY_ATTEMPTS
+                    || !classify(&error).is_transient()
+                    || cancel.is_some_and(Cancel::is_cancelled)
+                {
+                    return Err(error);
+                }
+                sleep(retry_delay(attempt));
+            }
+        }
+    }
+}
+
+/// Spawn yt-dlp once per attempt, retrying transient failures.
+fn spawn_retried(
+    program: &Path,
+    args: &[&str],
+    cancel: Option<&Cancel>,
+    on_line: &mut dyn FnMut(&str),
+) -> Result<process::Finished> {
+    let mut sleep = |delay: Duration| std::thread::sleep(delay);
+    retry(
+        cancel,
+        || process::run_streaming(program, args, cancel, &mut *on_line),
+        &mut sleep,
+    )
+}
+
+/// Fetch one known video's title, so "the cookies work" is a live answer.
+///
+/// `browser` is the name to test (the modal's selection); `None` uses the configured one.
+pub fn probe(browser: Option<&str>, cancel: Option<&Cancel>) -> Result<String> {
+    let program = find_ytdlp().context(
+        "yt-dlp is not installed, and it is what a URL probe needs. Install it with `brew \
+         install yt-dlp`, `pipx install yt-dlp` or `pip install yt-dlp`, then try again.",
+    )?;
+    let cookies: Vec<String> = browser
+        .map(|name| vec!["--cookies-from-browser".to_string(), name.to_string()])
+        .unwrap_or_else(cookie_args);
+    let args = with_cookies(
+        &cookies,
+        vec![
+            "--no-playlist",
+            "--no-warnings",
+            "--simulate",
+            "--print",
+            "%(title)s",
+            "--",
+            PROBE_URL,
+        ],
+    );
+    let finished = spawn_retried(&program, &args, cancel, &mut |_| {})
+        .with_context(|| format!("probing with cookies from {}", browser.unwrap_or("config")))?;
+    finished
+        .stdout
+        .iter()
+        .rev()
+        .find_map(|line| clean(Some(line.as_str())))
+        .context("yt-dlp printed no title; the cookies may not be usable")
+}
+
 /// The yt-dlp arguments for one fetch, which depend on whether ffmpeg can be found.
 ///
 /// With ffmpeg: ask for FLAC, which is lossless and is what `symphonia` decodes; yt-dlp
@@ -517,8 +731,9 @@ pub fn fetch(request: &Request, dir: &Path, cancel: Option<&Cancel>) -> Result<T
     let fields =
         format!("after_move:{SENTINEL}\t%(filepath)s\t%(title)s\t%(artist,uploader,channel)s");
     let template = template.to_string_lossy().into_owned();
-    let args = fetch_args(&template, &fields, &request.url);
-    let finished = process::run_streaming(&program, &args, cancel, &mut |line| {
+    let cookies = cookie_args();
+    let args = with_cookies(&cookies, fetch_args(&template, &fields, &request.url));
+    let finished = spawn_retried(&program, &args, cancel, &mut |line| {
         // Downloads report as `[download]  12.3% of ...`. Only progress is shown, so a
         // person watching a terminal sees the fetch move without a line per fragment.
         if line.starts_with("[download]") && line.contains('%') {
@@ -725,6 +940,168 @@ mod tests {
             std::env::temp_dir().join(format!("flacify-youtube-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         dir
+    }
+
+    #[test]
+    fn given_env_and_config_when_resolved_then_env_wins_and_blank_is_none() {
+        assert_eq!(
+            resolve_browser(Some("chrome"), Some("safari")).as_deref(),
+            Some("chrome")
+        );
+        assert_eq!(
+            resolve_browser(Some("  "), Some("safari")).as_deref(),
+            Some("safari")
+        );
+        assert_eq!(
+            resolve_browser(None, Some(" safari ")).as_deref(),
+            Some("safari")
+        );
+        assert_eq!(resolve_browser(Some(" \t"), Some("   ")), None);
+        assert_eq!(resolve_browser(None, None), None);
+    }
+
+    #[test]
+    fn given_a_configured_browser_when_cookie_args_are_built_then_they_lead_the_arguments() {
+        let _guard = env_lock();
+        std::env::set_var(COOKIES_ENV, "firefox");
+        let cookies = cookie_args();
+        let args = with_cookies(&cookies, vec!["--print", "x"]);
+        std::env::remove_var(COOKIES_ENV);
+        assert_eq!(args, ["--cookies-from-browser", "firefox", "--print", "x"]);
+    }
+
+    #[test]
+    fn given_no_configured_browser_when_cookie_args_are_built_then_there_are_none() {
+        // A developer's saved config could name a browser, so point FLACIFY_HOME at an
+        // empty dir to prove the anonymous case, not accidentally read the real one.
+        let _guard = env_lock();
+        let previous_env = std::env::var_os(COOKIES_ENV);
+        let previous_home = std::env::var_os("FLACIFY_HOME");
+        let home = temp_root("no-cookies-home");
+        std::fs::create_dir_all(&home).expect("a temp home");
+        std::env::remove_var(COOKIES_ENV);
+        std::env::set_var("FLACIFY_HOME", &home);
+
+        let cookies = cookie_args();
+        let args = with_cookies(&cookies, vec!["--print"]);
+
+        match previous_home {
+            Some(value) => std::env::set_var("FLACIFY_HOME", value),
+            None => std::env::remove_var("FLACIFY_HOME"),
+        }
+        if let Some(value) = previous_env {
+            std::env::set_var(COOKIES_ENV, value);
+        }
+        let _ = std::fs::remove_dir_all(&home);
+        assert_eq!(args, ["--print"]);
+    }
+
+    #[test]
+    fn given_yt_dlp_errors_when_classified_then_each_reason_maps_to_its_kind() {
+        for (text, expected) in [
+            (
+                "yt-dlp is not installed, and it is what fetches a URL",
+                UrlProblem::MissingTool,
+            ),
+            (
+                "ERROR: Sign in to confirm you're not a bot",
+                UrlProblem::BotCheck,
+            ),
+            ("ERROR: Sign in to confirm your age", UrlProblem::BotCheck),
+            (
+                "ERROR: cookies are no longer valid",
+                UrlProblem::CookiesStale,
+            ),
+            (
+                "yt-dlp: error: unsupported browser specified for cookies",
+                UrlProblem::CookiesStale,
+            ),
+            (
+                "ERROR: HTTP Error 429: Too Many Requests",
+                UrlProblem::Network,
+            ),
+            (
+                "ERROR: Unable to download webpage: timed out",
+                UrlProblem::Network,
+            ),
+            ("ERROR: something unexpected", UrlProblem::Other),
+        ] {
+            let error = anyhow::anyhow!(text);
+            assert_eq!(classify(&error), expected, "{text}");
+        }
+    }
+
+    #[test]
+    fn given_a_transient_failure_when_retried_then_it_tries_the_limit_and_sleeps_between() {
+        let mut calls = 0;
+        let mut delays = Vec::new();
+        let result: Result<()> = retry(
+            None,
+            || {
+                calls += 1;
+                Err(anyhow::anyhow!("HTTP Error 429"))
+            },
+            &mut |delay| delays.push(delay),
+        );
+        assert!(result.is_err());
+        assert_eq!(calls, RETRY_ATTEMPTS);
+        assert_eq!(delays.len(), RETRY_ATTEMPTS as usize - 1);
+    }
+
+    #[test]
+    fn given_a_permanent_failure_when_retried_then_it_does_not_retry() {
+        let mut calls = 0;
+        let result: Result<()> = retry(
+            None,
+            || {
+                calls += 1;
+                Err(anyhow::anyhow!("yt-dlp is not installed"))
+            },
+            &mut |_| panic!("a permanent failure must not sleep"),
+        );
+        assert!(result.is_err());
+        assert_eq!(calls, 1);
+    }
+
+    #[test]
+    fn given_success_when_retried_then_it_returns_without_sleeping() {
+        let mut calls = 0;
+        let value = retry::<u8>(
+            None,
+            || {
+                calls += 1;
+                Ok(7)
+            },
+            &mut |_| panic!("success must not sleep"),
+        )
+        .expect("ok");
+        assert_eq!(value, 7);
+        assert_eq!(calls, 1);
+    }
+
+    #[test]
+    fn given_a_cancelled_token_when_retried_then_it_stops_before_sleeping() {
+        let cancel = Cancel::default();
+        cancel.cancel();
+        let mut calls = 0;
+        let result: Result<()> = retry(
+            Some(&cancel),
+            || {
+                calls += 1;
+                Err(anyhow::anyhow!("HTTP Error 429"))
+            },
+            &mut |_| panic!("cancelled must not sleep"),
+        );
+        assert!(result.is_err());
+        assert_eq!(calls, 1);
+    }
+
+    #[test]
+    fn given_attempt_numbers_when_delays_are_computed_then_they_double_and_cap() {
+        assert_eq!(retry_delay(1), RETRY_BASE);
+        assert_eq!(retry_delay(2), RETRY_BASE * 2);
+        assert_eq!(retry_delay(3), RETRY_BASE * 4);
+        assert_eq!(retry_delay(10), RETRY_MAX);
     }
 
     #[test]

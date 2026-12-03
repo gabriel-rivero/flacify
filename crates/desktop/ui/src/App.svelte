@@ -3,13 +3,14 @@
   import { invoke } from "@tauri-apps/api/core";
   import { listen } from "@tauri-apps/api/event";
   import { open as pickFolder } from "@tauri-apps/plugin-dialog";
-  import type { ConfigView, PlayerState, Remote, Scan, Track } from "./types";
+  import type { ConfigView, PlayerState, Remote, Scan, Track, UrlError } from "./types";
   import { clock } from "./types";
   import Sidebar from "./Sidebar.svelte";
   import LocalView from "./LocalView.svelte";
   import BrowseView from "./BrowseView.svelte";
   import Transport from "./Transport.svelte";
   import InstallModal from "./InstallModal.svelte";
+  import CookieModal from "./CookieModal.svelte";
   import Graphs from "./Graphs.svelte";
 
   type View = "local" | "youtube" | "now";
@@ -58,6 +59,27 @@
     install = kind;
     notice = null;
   }
+  /// The cookie prompt, when a click failed because YouTube wanted a signed-in session.
+  let cookieProblem: "bot_check" | "cookies_stale" | null = $state(null);
+  let afterCookies: (() => void) | null = null;
+
+  /// Read the stable `kind` off a rejected command, whether it is a UrlError or a string.
+  function classify(error: unknown): UrlError {
+    if (error && typeof error === "object" && "kind" in error) {
+      const failure = error as { kind: string; message?: string };
+      return { kind: failure.kind, message: failure.message ?? String(error) };
+    }
+    return { kind: "other", message: String(error) };
+  }
+
+  async function promptCookies(kind: "bot_check" | "cookies_stale", after: () => void) {
+    // Already asking: do not stack a second modal on the same failure.
+    if (cookieProblem) return;
+    afterCookies = after;
+    cookieProblem = kind;
+    notice = null;
+  }
+
   let busy: string | null = $state(null);
   let notice: string | null = $state(null);
   let state: PlayerState = $state({
@@ -172,11 +194,13 @@
       view = "now";
       notice = null;
     } catch (error) {
-      const message = String(error);
-      if (message.includes("yt-dlp is not installed")) {
+      const { kind, message } = classify(error);
+      if (kind === "missing_tool") {
         void prompt("url", () => void playRemote(item, seed));
-      } else if (message.includes("model is not installed")) {
+      } else if (kind === "model") {
         void prompt("model", () => void playRemote(item, seed));
+      } else if (kind === "bot_check" || kind === "cookies_stale") {
+        void promptCookies(kind, () => void playRemote(item, seed));
       } else {
         notice = message;
       }
@@ -194,9 +218,11 @@
       view = "youtube";
       notice = null;
     } catch (error) {
-      const message = String(error);
-      if (message.includes("yt-dlp is not installed")) {
+      const { kind, message } = classify(error);
+      if (kind === "missing_tool") {
         void prompt("url", () => void runSearch());
+      } else if (kind === "bot_check" || kind === "cookies_stale") {
+        void promptCookies(kind, () => void runSearch());
       } else {
         notice = message;
       }
@@ -211,9 +237,11 @@
       remote = await invoke<Remote[]>("youtube_home", { label: label ?? null });
       notice = null;
     } catch (error) {
-      const message = String(error);
-      if (message.includes("yt-dlp is not installed")) {
+      const { kind, message } = classify(error);
+      if (kind === "missing_tool") {
         void prompt("url", () => void loadHome(label));
+      } else if (kind === "bot_check" || kind === "cookies_stale") {
+        void promptCookies(kind, () => void loadHome(label));
       } else {
         notice = message;
       }
@@ -467,6 +495,22 @@
     kind={install}
     onClose={() => (install = null)}
     onInstalled={installed}
+  />
+{/if}
+
+{#if cookieProblem}
+  <CookieModal
+    reason={cookieProblem}
+    onClose={() => {
+      cookieProblem = null;
+      afterCookies = null;
+    }}
+    onReady={() => {
+      const next = afterCookies;
+      cookieProblem = null;
+      afterCookies = null;
+      next?.();
+    }}
   />
 {/if}
 

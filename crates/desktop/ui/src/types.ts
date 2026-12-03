@@ -50,6 +50,21 @@ export type PlayerState = {
 
 export type ConfigView = {
   music_folder: string | null;
+  cookies_from_browser: string | null;
+};
+
+/** A YouTube failure's stable `kind` (bot_check, cookies_stale, …) and its message. */
+export type UrlError = {
+  kind: string;
+  message: string;
+};
+
+/** A browser yt-dlp can read, whether it is installed, and whether it is the saved pick. */
+export type BrowserView = {
+  name: string;
+  label: string;
+  present: boolean;
+  configured: boolean;
 };
 
 /** `3:42`, or `--:--` when the track states no length. */

@@ -1,6 +1,6 @@
 # Dependencies
 
-Status: current, 2026-11-27. Versions are deliberately unpinned; pin them in
+Status: current, 2026-12-03. Versions are deliberately unpinned; pin them in
 `Cargo.toml` at v0.1 and let `cargo update` move them.
 
 The rule: **the shipped binary must not contain Python.** If a dependency needs a
@@ -108,7 +108,7 @@ Windows); the two we can be pointed elsewhere for a test are `FLACIFY_UV` and
 
 | program | needed for | if it is missing |
 |---|---|---|
-| `yt-dlp` | any URL as a source | `flacify setup` installs a standalone copy into `<home>/runtime/bin`; a `PATH` one is used if the app's is absent, and `FLACIFY_YTDLP` overrides both |
+| `yt-dlp` | any URL as a source | `flacify setup` installs a standalone copy into `<home>/runtime/bin`; a `PATH` one is used if the app's is absent, and `FLACIFY_YTDLP` overrides both. With `--cookies-from-browser` it reads a browser's live cookie store by name (ADR-023) |
 | `ffmpeg` | the lossless `yt-dlp -x` conversion | not installed by us. Without it a fetch asks for the container YouTube already serves (AAC/MP4), which needs no postprocessing, so a URL still works — at the source's own quality rather than a FLAC transcode |
 | `uv`, `curl`, `tar` | `flacify setup` | the install fails with the step name |
 

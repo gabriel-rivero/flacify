@@ -1,6 +1,6 @@
 # Decisions
 
-Status: current, 2026-12-02. One page per decision: context, decision, consequences.
+Status: current, 2026-12-03. One page per decision: context, decision, consequences.
 Reopen a decision by adding a superseding ADR, not by editing the old one.
 
 **ADR-009 is unresolved.** No record of what it was meant to decide exists in this repo
@@ -673,3 +673,37 @@ with the symptom, so this records the decision and the fix.
   `CREATE_NO_WINDOW` suppresses the window, not the pipes.
 - The subsystem attribute is the code fact behind "no console"; the diagnostic attach is
   the one place the GUI still depends on the console API.
+
+---
+
+## ADR-023 — Cookies come from the browser by name, and transient failures back off
+
+**Status:** accepted, 2026-12-03.
+
+**Context:** yt-dlp sometimes answers "Sign in to confirm you're not a bot". The remedy is
+the account's cookies. Three shapes were possible: store an exported cookie blob, embed a
+browser, or let yt-dlp read the browser's live store by name. Separately, a direct InnerTube
+`player` request was tried (2026-12-03) and returned `UNPLAYABLE` with no stream URLs, so
+bypassing yt-dlp for media is not a shortcut — it needs the token and signature machinery
+yt-dlp already owns.
+
+**Decision:**
+- **Pass the browser name, never a cookie.** Every yt-dlp call gets `--cookies-from-browser
+  <name>`. The name lives in `config.json` (`FLACIFY_COOKIES_FROM_BROWSER` overrides it), so
+  yt-dlp re-reads the live store each run and an expired sign-in is fixed by signing in
+  again, not re-exporting.
+- **Classify the failure.** `youtube::classify` maps yt-dlp's text to a typed `UrlProblem`
+  (bot check, stale cookies, missing tool, network, other); the window branches on the value
+  rather than matching stderr.
+- **Back off only transient kinds.** Network and bot-check failures retry with bounded
+  exponential backoff; a missing tool or stale cookie does not. Setup downloads are untouched.
+- **Offer only installed browsers.** `browsers.rs` checks profile directories per platform;
+  yt-dlp's nine names are the register, and an unknown name is rejected.
+
+**Consequences:**
+- An expired sign-in needs no cookie file: sign in to the browser again.
+- Safari needs Full Disk Access and Chromium a Keychain unlock; the modal says so instead of
+  echoing yt-dlp's error.
+- Cookies apply to search and listing too, so recommendations personalize slightly.
+- The bot-check wording is the documented form; a miss returns `Other` rather than a wrong
+  action, so it is safe to extend when a real failure names a new phrase.

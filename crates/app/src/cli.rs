@@ -151,5 +151,9 @@ pub(crate) enum Command {
         /// Defaults to flacify-diagnose.txt in the current directory.
         #[arg(long)]
         out: Option<PathBuf>,
+        /// Also fetch a known video to check whether the configured cookies work. Costs
+        /// one network request; the default report makes none.
+        #[arg(long)]
+        probe: bool,
     },
 }

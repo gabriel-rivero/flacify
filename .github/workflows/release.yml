@@ -10,7 +10,7 @@ on:
       version:
         description: Version to build (must equal the workspace version in Cargo.toml)
         required: true
-        default: "1.4.1"
+        default: "1.5.0"
 
 permissions:
   contents: write
@@ -243,8 +243,20 @@ jobs:
           # looks like success.
           fail_on_unmatched_files: true
           body: |
-            flacify ${{ needs.version.outputs.value }}: no terminal behind the Windows app, and
-            the install prompt always appears.
+            flacify ${{ needs.version.outputs.value }}: browser cookies, clear YouTube errors, and calmer retries.
+
+            **Cookies from your browser.** When YouTube asks you to sign in, the app can read
+            cookies straight from a browser you are signed into — Chrome, Safari, Firefox,
+            Brave, Edge, Chromium, Opera, Vivaldi or Whale. It passes only the browser's name
+            to yt-dlp and never stores a cookie. A small modal lists the browsers found on the
+            machine, tests the choice with one real request, and remembers it; an expired
+            sign-in is fixed by signing in again in the browser, not re-exporting anything.
+
+            **Typed errors and backoff.** A failed YouTube request now reports a reason —
+            sign-in needed, stale cookies, yt-dlp missing, network — so the window offers the
+            right fix instead of a raw log line. Transient failures retry with bounded
+            exponential backoff rather than hammering the endpoint. `flacify diagnose` gained
+            a cookies line and a `--probe` check.
 
             **Windows opens just the app.** The desktop binary is a GUI-subsystem program now,
             and every child it starts (the Python worker, `uv`/`pip`/`curl`/`tar`, `yt-dlp`,

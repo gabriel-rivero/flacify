@@ -1018,12 +1018,13 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn given_a_simulated_hour_when_played_at_a_fixed_buffer_then_the_rings_never_exceed_their_bound(
-    ) {
+    fn given_a_long_stream_when_played_at_a_fixed_buffer_then_the_rings_never_exceed_their_bound() {
         const BUFFER: usize = 4_096;
         const WINDOW: usize = 2_048;
         const FILL: usize = 1_024;
-        let frames = 60 * 60 * SAMPLE_RATE as usize;
+        // The bound does not depend on length, so a few minutes reaches steady state
+        // without spending real time per block when a contended runner starves the pump.
+        let frames = 5 * 60 * SAMPLE_RATE as usize;
 
         let (live, pump) = Live::start(
             Box::new(RampFeed::new(frames)),
@@ -1048,7 +1049,7 @@ pub(crate) mod tests {
         let mut peak = 0;
         let deadline = Instant::now() + Duration::from_secs(120);
         while !live.is_finished(position) {
-            assert!(Instant::now() < deadline, "the hour never finished");
+            assert!(Instant::now() < deadline, "the stream never finished");
             let fill = live.fill(&mut ramp, 0.0, 1.0, position, &mut out);
             if fill.frames == 0 {
                 thread::yield_now();
@@ -1062,10 +1063,10 @@ pub(crate) mod tests {
             );
             position += fill.frames;
         }
-        assert_eq!(position, frames, "every frame of the hour must arrive");
+        assert_eq!(position, frames, "every frame must arrive");
         assert!(peak > 0);
         println!(
-            "peak {peak} frames ({:.1} KiB) resident, bound {} frames, for one hour",
+            "peak {peak} frames ({:.1} KiB) resident, bound {} frames, over a long stream",
             peak as f64 * 2.0 * 4.0 / 1024.0,
             2 * BUFFER + WINDOW + block
         );

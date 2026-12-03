@@ -80,6 +80,11 @@ jobs:
           test -f tools/fixtures/out/manifest.json
           cargo test --workspace --all-targets --features test-support
 
+      # `--tests` also validates the workflows, which needs PyYAML; the docs job
+      # installs it for the same reason.
+      - name: Install the docs checker's dependencies
+        run: python3 -m pip install --quiet pyyaml
+
       # README quotes the test total, so a stale number is drift like any other. It
       # runs here rather than in the docs job because `--list` links the workspace,
       # and this is the job that already installed the headers for it.

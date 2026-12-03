@@ -35,18 +35,20 @@
   /// The engine answers "the model is not installed" from state it may have read before an
   /// install finished, so the prompt asks the plan rather than trusting the error: an empty
   /// prompt with nothing to install is the worst of both.
+  ///
+  /// `needed` is the whole test, not the download size. The sidecar sources are embedded, so
+  /// a step that has to run after an app update costs 0 bytes: gating the modal on `bytes > 0`
+  /// hid it and left the click with only an error and no way to repair the install.
   async function prompt(kind: "model" | "url", after: () => void) {
     let needed = true;
-    let bytes = 0;
     try {
-      const plan = await invoke<{ needed: boolean; bytes: number }>("install_plan", { kind });
+      const plan = await invoke<{ needed: boolean }>("install_plan", { kind });
       needed = plan.needed;
-      bytes = plan.bytes;
     } catch (failure) {
       notice = String(failure);
       return;
     }
-    if (!needed || bytes === 0) {
+    if (!needed) {
       // Nothing left to install, so the failure is real. Say so instead of re-running the
       // click: click, reject, "nothing to install", click again was a silent loop.
       notice = "that failed, and there is nothing left to install — see the message below";
@@ -249,7 +251,16 @@
     try {
       await invoke("step", { direction });
     } catch (error) {
-      notice = String(error);
+      // Advancing into an uncached track can need the model or yt-dlp just as a click
+      // does, so it opens the same prompt instead of showing a CLI instruction.
+      const message = String(error);
+      if (message.includes("model is not installed")) {
+        void prompt("model", () => void step(direction));
+      } else if (message.includes("yt-dlp is not installed")) {
+        void prompt("url", () => void step(direction));
+      } else {
+        notice = message;
+      }
     } finally {
       busy = null;
     }

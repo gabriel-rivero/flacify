@@ -10,7 +10,7 @@ on:
       version:
         description: Version to build (must equal the workspace version in Cargo.toml)
         required: true
-        default: "1.4.0"
+        default: "1.4.1"
 
 permissions:
   contents: write
@@ -243,16 +243,22 @@ jobs:
           # looks like success.
           fail_on_unmatched_files: true
           body: |
-            flacify ${{ needs.version.outputs.value }}: the now-playing view shows a cover.
+            flacify ${{ needs.version.outputs.value }}: no terminal behind the Windows app, and
+            the install prompt always appears.
 
-            **A cover in the now-playing view.** A fetched track used to draw a title and the
-            two graphs. It now shows the file's embedded artwork when it has one, else the
-            YouTube thumbnail for the video. The picture is resolved once when the track
-            opens, so it costs no work during playback, and video is still out of scope.
+            **Windows opens just the app.** The desktop binary is a GUI-subsystem program now,
+            and every child it starts (the Python worker, `uv`/`pip`/`curl`/`tar`, `yt-dlp`,
+            `taskkill`) is spawned with `CREATE_NO_WINDOW`. Explorer and the Start menu no
+            longer pair a launch with a console, and a fetch or model start no longer flashes
+            one. The packaged binary's `--plan-test` and other diagnostics still print when a
+            terminal runs them.
 
-            Embedded artwork is preferred over the thumbnail: an album rip keeps its own
-            picture, and only a download with no tags falls back to the video's own image.
-            A local file with neither has no cover and shows the view as before.
+            **The install prompt no longer hides.** After an app update the embedded sidecar
+            sources can differ from what is installed; that repair step downloads 0 bytes, and
+            the window read "0 bytes" as "nothing to install", leaving an error and no way to
+            fix it. The prompt now opens whenever the plan says something is missing, including
+            the zero-byte step. Moving to the next track, and the auto-advance at a track's end,
+            open the same prompt as a click.
 
             - **macOS:** `flacify_${{ needs.version.outputs.value }}_aarch64.dmg`. Nothing is signed yet;
               right-click, then Open, or run

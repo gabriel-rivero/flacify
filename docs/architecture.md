@@ -1,6 +1,6 @@
 # Architecture
 
-Status: current for v1.0, checked against the code 2026-11-28. Where the ADRs described
+Status: current for v1.0, checked against the code 2026-12-02. Where the ADRs described
 a plan the code has since replaced (ADR-002's ONNX Runtime, for one), this page records
 what the code does and names the ADR that changed it; the decisions themselves are in
 [`decisions.md`](decisions.md).
@@ -30,7 +30,7 @@ identical, which is the whole point of the rewrite.
 | `crates/core` | windows, overlap-add, xfade, delay line, buffer policy, cutoff detector, loudness, state machine, the `Upscaler` trait and its mocks | `realfft`, `thiserror` — no I/O |
 | `crates/infer` | the `Model` trait (one window in, one out), the deterministic noise, the `Model`-driven `Upscaler`, and the Python sidecar client that serves a window | `flacify-core`, `thiserror` |
 | `crates/app` (lib + bin) | the engine: symphonia decode, `cpal` output, cache, probe, the queue, the A/B mixer. The `egui` window and the CLI are binary-only | the two above, plus the crates in [`dependencies.md`](dependencies.md) |
-| `crates/desktop` (bin) | the app shell: a webview library and queue over the engine, with the A/B switch in the transport bar | `flacify`, `tauri`, `tauri-build`, `tauri-plugin-dialog`, `serde`, `serde_json`, `anyhow`, `base64`, `tracing`, `tracing-subscriber` |
+| `crates/desktop` (bin) | the app shell: a webview library and queue over the engine, with the A/B switch in the transport bar; built as a GUI-subsystem program on Windows, with a parent-console attach for the diagnostic flags (ADR-022) | `flacify`, `tauri`, `tauri-build`, `tauri-plugin-dialog`, `serde`, `serde_json`, `anyhow`, `base64`, `tracing`, `tracing-subscriber` |
 
 Two traits, two boundaries, and the split is deliberate. `Upscaler` lives in `core`
 because the pipeline's own tests need mock implementations and must run with no model;
@@ -347,7 +347,7 @@ surface lives in the library, so a second front end can call `Session`, `AudioEn
 | `ab.rs` | the blind A/B run: seeded plan, answers, level gate, report |
 | `batch.rs` | a folder rendered one file at a time |
 | `setup.rs` | first-run provisioning: `uv`, CPython, wheels, weights, `yt-dlp`, resumable state |
-| `process.rs` | running another program: one child, its output read as it arrives, killed on cancel |
+| `process.rs` | running another program: one child, its output read as it arrives, killed on cancel, `CREATE_NO_WINDOW` on Windows so it never flashes a console (ADR-022) |
 | `youtube.rs` | a URL as a source: `yt-dlp` fetches the audio or lists a playlist, then the pipeline gets a file |
 | `playlist.rs` | the queue: folder, `.m3u`/`.m3u8`/`.pls` and yt-dlp listings as entries, one cursor |
 | `ui.rs` | the egui window: one toggle, one transport, progress, the truth about enhancement (binary only) |

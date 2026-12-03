@@ -51,6 +51,11 @@ const STOP_BUDGET: Duration = Duration::from_secs(5);
 /// How often the bounded waits poll the child.
 const POLL_INTERVAL: Duration = Duration::from_millis(5);
 
+/// Win32 `CREATE_NO_WINDOW`. The app is a console-less GUI process (ADR-022); without this
+/// the worker's interpreter and the watchdog's `taskkill` each allocate a console window.
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
 /// Samples the published checkpoint is late relative to its input. See
 /// [`Model::latency_samples`](crate::model::Model::latency_samples) for the measurement.
 pub const MODEL_LATENCY_SAMPLES: usize = 12;
@@ -340,6 +345,14 @@ impl Connection {
             .stderr(Stdio::piped());
         if let Some(dir) = &config.flashsr_dir {
             command.arg("--flashsr-dir").arg(dir);
+        }
+        // The app is a console-less GUI process; without this the interpreter would allocate
+        // a console window of its own on every model start (ADR-022). Its stdin/stdout are
+        // still the pipes, so nothing about the protocol changes.
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt as _;
+            command.creation_flags(CREATE_NO_WINDOW);
         }
 
         let mut child = command.spawn().map_err(|err| {
@@ -647,8 +660,11 @@ fn drain_stderr(stderr: std::process::ChildStderr, tail: &Mutex<VecDeque<String>
 fn kill(pid: u32) {
     #[cfg(windows)]
     {
+        use std::os::windows::process::CommandExt as _;
         let _ = Command::new("taskkill")
             .args(["/PID", &pid.to_string(), "/F"])
+            // The watchdog can fire while the player is a window; no console to flash.
+            .creation_flags(CREATE_NO_WINDOW)
             .output();
     }
     #[cfg(unix)]

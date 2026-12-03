@@ -1,6 +1,6 @@
 # Decisions
 
-Status: current, 2026-11-28. One page per decision: context, decision, consequences.
+Status: current, 2026-12-02. One page per decision: context, decision, consequences.
 Reopen a decision by adding a superseding ADR, not by editing the old one.
 
 **ADR-009 is unresolved.** No record of what it was meant to decide exists in this repo
@@ -634,3 +634,42 @@ with no headroom proven under a video load.
 - The cover is a still, so it cannot fall out of sync or fight the renderer for the GPU.
 - A future video ADR starts from a stated baseline: sample-locked playhead available, no
   decode path, GPU headroom unmeasured.
+
+---
+
+## ADR-022 — The Windows app is a GUI program, and its children never open a console
+
+**Status:** accepted, 2026-12-02. Introduces `crates/desktop/src/main.rs`'s
+`windows_subsystem` attribute and `attach_parent_console`, and `CREATE_NO_WINDOW` in
+`crates/app/src/process.rs` and `crates/infer/src/python.rs`.
+
+**Context:** the built app opened a terminal behind its window on Windows. The desktop
+crate had no `windows_subsystem` attribute, so it was a console-subsystem program and
+Explorer or the Start menu paired every launch with a console. Even with that fixed, a GUI
+process has no console, and every child it starts (`python.exe` for the worker, and
+`uv`/`pip`/`curl`/`tar`/`yt-dlp`/`taskkill` through the engine) would allocate one of its
+own, bringing the terminal back as a flash on every render and fetch. A release shipped
+with the symptom, so this records the decision and the fix.
+
+**Decision:**
+- **The desktop binary is windowed on Windows.** `#![cfg_attr(all(windows,
+  not(debug_assertions)), windows_subsystem = "windows")]`, so no launch allocates a
+  console. Debug builds keep the console for `cargo run`.
+- **The diagnostics borrow a console.** The `--plan-test`, `--play-test`, `--self-test`,
+  `--wave-test` and `--browse-test` flags run against the packaged binary from a terminal,
+  so `attach_parent_console` calls `AttachConsole(ATTACH_PARENT_PROCESS)` and reopens
+  `CONOUT$` onto stdout and stderr. It is skipped when the process already has a std
+  handle, so `> out.txt` keeps its redirect.
+- **Every child is spawned headless.** `Command::creation_flags(CREATE_NO_WINDOW)` on
+  Windows in the one process runner and the worker spawn/watchdog. All of them are piped
+  and non-interactive, so nothing is lost.
+- **The CLI stays a separate console binary.** Unlike the single-binary branch, the GUI and
+  `flacify` are different executables here, so the CLI needs no console reattachment.
+
+**Consequences:**
+- The installed app opens a window and nothing else; a fetch or a model start no longer
+  flashes a terminal.
+- A child that fails still has its piped output read into the error, because
+  `CREATE_NO_WINDOW` suppresses the window, not the pipes.
+- The subsystem attribute is the code fact behind "no console"; the diagnostic attach is
+  the one place the GUI still depends on the console API.

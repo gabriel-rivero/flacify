@@ -32,6 +32,11 @@ const REAP: Duration = Duration::from_secs(5);
 /// short enough that a `pip` traceback does not bury it.
 const ERROR_LINES: usize = 20;
 
+/// Win32 `CREATE_NO_WINDOW`. The GUI process has no console (ADR-022), so every child would
+/// otherwise allocate one of its own and flash a terminal on every fetch and setup step.
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
 /// A token a long child can be stopped with. Cloning one shares the same flag, which is
 /// how a window's cancel button reaches a thread that is blocked reading a pipe.
 #[derive(Clone, Default)]
@@ -100,6 +105,13 @@ pub fn run_streaming(
         .args(args)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    // The player has no console and every child is piped and non-interactive, so without
+    // this Windows gives each one a console window of its own (ADR-022).
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt as _;
+        invocation.creation_flags(CREATE_NO_WINDOW);
+    }
     // Its own process group, so a cancel reaches what the child spawned as well as the
     // child. A shell's background job is otherwise reparented to init and outlives the
     // kill: `sh -c 'cmd &'` and `yt-dlp` starting `ffmpeg` both do it.

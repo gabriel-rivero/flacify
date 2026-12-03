@@ -3,6 +3,12 @@
 //! The audio engine is the `flacify` library crate. This crate owns the window and the
 //! bridge: every command reads or writes the same engine state the `egui` window reads, so
 //! a second front end does not change the audio path.
+//!
+//! Built as a GUI program on Windows so a launch from Explorer or the Start menu is a window
+//! and nothing else (ADR-022); [`attach_parent_console`] gives the `--*-test` diagnostics a
+//! console back when a terminal ran them.
+
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -1074,7 +1080,59 @@ fn with_controls<T>(
     Ok(action(&playback.engine.controls))
 }
 
+/// Borrow the terminal's console when a terminal launched this GUI binary.
+///
+/// A release build on Windows is a GUI program, so Explorer and the Start menu no longer pair
+/// the window with a console (ADR-022). The `--plan-test`, `--play-test`, `--self-test`,
+/// `--wave-test` and `--browse-test` diagnostics are run from a terminal against the packaged
+/// binary, so without this their `println!` output would go nowhere. A shell that redirected
+/// stdout already owns a handle and is left alone, so `> out.txt` keeps writing the file.
+#[cfg(all(windows, not(debug_assertions)))]
+fn attach_parent_console() {
+    use std::ffi::c_void;
+    use std::io::Write as _;
+    use std::os::windows::io::AsRawHandle;
+
+    const ATTACH_PARENT_PROCESS: u32 = 0xFFFF_FFFF;
+    // The std handle ids are negative, as the Windows headers spell them.
+    const STD_OUTPUT_HANDLE: u32 = -11i32 as u32;
+    const STD_ERROR_HANDLE: u32 = -12i32 as u32;
+    const INVALID_HANDLE_VALUE: isize = -1;
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn AttachConsole(process_id: u32) -> i32;
+        fn GetStdHandle(which: u32) -> *mut c_void;
+        fn SetStdHandle(which: u32, handle: *mut c_void) -> i32;
+    }
+
+    // SAFETY: these read and write per-process console handles; no pointer is dereferenced.
+    let stdout = unsafe { GetStdHandle(STD_OUTPUT_HANDLE) };
+    if !stdout.is_null() && stdout as isize != INVALID_HANDLE_VALUE {
+        return;
+    }
+    if unsafe { AttachConsole(ATTACH_PARENT_PROCESS) } == 0 {
+        return;
+    }
+    for which in [STD_OUTPUT_HANDLE, STD_ERROR_HANDLE] {
+        let Ok(file) = std::fs::OpenOptions::new().write(true).open("CONOUT$") else {
+            continue;
+        };
+        // SAFETY: the handle comes from a live file this loop owns, and the console device
+        // keeps it valid after the wrapper is forgotten.
+        unsafe { SetStdHandle(which, file.as_raw_handle() as *mut c_void) };
+        // Dropping the wrapper would close the handle the process now writes through.
+        std::mem::forget(file);
+    }
+    let _ = std::io::stdout().flush();
+}
+
+/// Unix always has a stdout, and a debug build keeps the console subsystem: nothing to do.
+#[cfg(not(all(windows, not(debug_assertions))))]
+fn attach_parent_console() {}
+
 fn main() {
+    attach_parent_console();
     tracing_subscriber::fmt()
         .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
         .with_target(false)

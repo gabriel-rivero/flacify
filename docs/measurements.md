@@ -1067,3 +1067,38 @@ number and duration read from both a FLAC and an MP3; a full-band WAV played wit
 underruns and `has_enhanced=false`; a real MP3 with the model installed reported
 `has_enhanced=true` after 1.2 s of playback advanced 1.19 s of audio. `--self-test <file>`
 drives that path without the window.
+
+## The Windows console and the zero-byte install prompt (2026-12-02)
+
+Reproduced on the Windows 11 box (`gabri-pc`, the 4060 Ti machine) with the installed
+`flacify-desktop.exe` (1.4.0). Two symptoms with one state behind them:
+
+```text
+$ flacify-desktop.exe --plan-test
+model install needed: true
+  uv package manager               20000000 bytes  (done)
+  Python 3.12                      30000000 bytes  (done)
+  virtual environment               1000000 bytes  (done)
+  PyTorch and inference wheels   2500000000 bytes  (done)
+  FlashSR inference sources        40000000 bytes  (done)
+  sidecar sources                         0 bytes
+  FlashSR weights                3316519586 bytes  (done)
+  yt-dlp (fetching a URL)          24000000 bytes  (done)
+  to download: 0 bytes
+url install needed: false
+```
+
+The install was reported as needed (`is_ready` false) only because the `sidecar sources`
+step was not done: the worker receipt a previous build wrote did not match this build's
+embedded sources. That step costs **0 download bytes**, so the modal's `bytes === 0` guard
+treated "needed" as "nothing to install". The click showed the `NeedsSetup` text and no
+prompt — a dead end. The receipt on disk matched the current `tools/worker.py` and
+`tools/flashsr_onnx.py` byte for byte (24212 bytes, first differing offset −1), which is
+why installing the new build clears the mismatch without a download.
+
+The terminal behind the window is the other half: the desktop binary had no
+`windows_subsystem` attribute, so it was a console program, and its children each allocated
+a console of their own. The code fact is the attribute added in ADR-022. Not re-run yet: a
+watched URL fetch or model start to confirm no `conhost.exe` appears (the
+`CREATE_NO_WINDOW` flag is the mechanism; the observation is the missing step).
+

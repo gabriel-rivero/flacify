@@ -118,3 +118,28 @@ fn given_the_two_requests_when_named_then_they_are_not_the_same_plan() {
         .count();
     assert!(model > url, "the model plan is larger than the URL plan");
 }
+
+#[test]
+fn given_a_missing_sidecar_when_the_plan_is_costed_then_the_step_is_needed_at_zero_bytes() {
+    // The dead end the modal hit: after an app update the embedded sidecar sources no longer
+    // match the receipt, so the worker step has to run — but it downloads nothing. A front
+    // end that gates the prompt on `bytes > 0` hides it and leaves the user with an error
+    // and no way to repair the install. `needed` is the signal; the byte total is not.
+    let home = TempHome::new("zero-byte-step");
+    let paths = home.paths();
+    paths
+        .write_complete_install_fixture()
+        .expect("a complete install on disk");
+    std::fs::remove_file(paths.worker_script()).expect("removing the embedded sidecar source");
+
+    let worker = install::steps(&paths)
+        .into_iter()
+        .find(|step| step.label == "sidecar sources")
+        .expect("a worker step");
+    assert!(!worker.done, "a missing sidecar source is not done");
+    assert_eq!(worker.bytes, 0, "the embedded sidecar downloads nothing");
+    assert!(
+        !paths.is_ready(),
+        "an install missing the sidecar is not ready, even with nothing to download"
+    );
+}

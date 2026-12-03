@@ -322,6 +322,9 @@ impl Paths {
             (self.flashsr_script(), b"print('flashsr')\n".to_vec()),
             (self.worker_receipt(), worker_manifest().into_bytes()),
             (self.managed_ytdlp(), b"yt-dlp (fake)\n".to_vec()),
+            // `uv` is resolved by name (env, then PATH, then this managed copy), not by a
+            // receipt, so without it the step depends on the host having `uv` on PATH.
+            (self.uv_binary(), b"uv (fake)\n".to_vec()),
         ];
         for (path, bytes) in files {
             if let Some(parent) = path.parent() {

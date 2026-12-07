@@ -229,3 +229,12 @@ and are not covered by this project's MIT licence. Filing the issue is still the
 move; it changes 1.1's options, not 1.0's.
 
 `cargo-deny` covers our crates; the model is a manual gate in the release checklist.
+
+### Advisories
+
+`deny.toml`'s `[advisories] ignore` list holds only crates with no patched release to move
+to, each saying where it comes from. A crate with a fix gets bumped, not listed: `serde_json`
+sat at 1.0.154 until RUSTSEC-2026-0649 and -0650 (both `RawValue` deserialization) were
+patched in 1.0.157. `proc-macro-error` (RUSTSEC-2024-0370, unmaintained) has no fixed
+release; it arrives through `glib-macros` 0.18 on the Linux gtk build only, and leaving it
+means a gtk-stack upgrade rather than a version bump.

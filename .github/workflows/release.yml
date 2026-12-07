@@ -10,7 +10,7 @@ on:
       version:
         description: Version to build (must equal the workspace version in Cargo.toml)
         required: true
-        default: "1.5.0"
+        default: "1.5.1"
 
 permissions:
   contents: write
@@ -257,37 +257,24 @@ jobs:
           # looks like success.
           fail_on_unmatched_files: true
           body: |
-            flacify ${{ needs.version.outputs.value }}: browser cookies, clear YouTube errors, and calmer retries.
+            flacify ${{ needs.version.outputs.value }}: a macOS download that opens, and a clean advisory check.
 
-            **Cookies from your browser.** When YouTube asks you to sign in, the app can read
-            cookies straight from a browser you are signed into — Chrome, Safari, Firefox,
-            Brave, Edge, Chromium, Opera, Vivaldi or Whale. It passes only the browser's name
-            to yt-dlp and never stores a cookie. A small modal lists the browsers found on the
-            machine, tests the choice with one real request, and remembers it; an expired
-            sign-in is fixed by signing in again in the browser, not re-exporting anything.
+            **The macOS app no longer reads as damaged.** 1.5.0's `.app` carried a signature that
+            did not seal its own bundle, so Gatekeeper killed a downloaded copy a few seconds after
+            launch with "damaged and can't be opened". The release bundle is now ad-hoc signed as a
+            whole, so `codesign --verify` passes and the first launch is the ordinary
+            unidentified-developer prompt, not a kill. It is still not notarised: run
+            `xattr -dr com.apple.quarantine /Applications/flacify.app` after copying it out of the
+            dmg, or approve it once in System Settings → Privacy & Security → Open Anyway. A build
+            whose signature does not verify now fails the release instead of shipping.
 
-            **Typed errors and backoff.** A failed YouTube request now reports a reason —
-            sign-in needed, stale cookies, yt-dlp missing, network — so the window offers the
-            right fix instead of a raw log line. Transient failures retry with bounded
-            exponential backoff rather than hammering the endpoint. `flacify diagnose` gained
-            a cookies line and a `--probe` check.
+            **Two JSON advisories fixed.** The lockfile moves `serde_json` to 1.0.157, which patches
+            RUSTSEC-2026-0649 and RUSTSEC-2026-0650 (both in `RawValue` deserialization). The
+            unmaintained `proc-macro-error` crate is on the Linux gtk build path only and has no
+            fixed release, so it is listed with its reason rather than left to fail the check.
 
-            **Windows opens just the app.** The desktop binary is a GUI-subsystem program now,
-            and every child it starts (the Python worker, `uv`/`pip`/`curl`/`tar`, `yt-dlp`,
-            `taskkill`) is spawned with `CREATE_NO_WINDOW`. Explorer and the Start menu no
-            longer pair a launch with a console, and a fetch or model start no longer flashes
-            one. The packaged binary's `--plan-test` and other diagnostics still print when a
-            terminal runs them.
-
-            **The install prompt no longer hides.** After an app update the embedded sidecar
-            sources can differ from what is installed; that repair step downloads 0 bytes, and
-            the window read "0 bytes" as "nothing to install", leaving an error and no way to
-            fix it. The prompt now opens whenever the plan says something is missing, including
-            the zero-byte step. Moving to the next track, and the auto-advance at a track's end,
-            open the same prompt as a click.
-
-            - **macOS:** `flacify_${{ needs.version.outputs.value }}_aarch64.dmg`. The app is ad-hoc
-              signed but not notarised: run `xattr -dr com.apple.quarantine /Applications/flacify.app`
+            - **macOS:** `flacify_${{ needs.version.outputs.value }}_aarch64.dmg`. Ad-hoc signed, not
+              notarised: run `xattr -dr com.apple.quarantine /Applications/flacify.app`
               after copying it out of the dmg, or approve it once in System Settings → Privacy &
               Security → Open Anyway.
             - **Windows:** `flacify-setup.exe` (per-user install) or the raw `flacify.exe`.

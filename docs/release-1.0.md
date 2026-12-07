@@ -68,8 +68,8 @@ tag on the strength of reading the workflow.
 | Arch | `sudo pacman -U flacify-bin-1.0.0-1-x86_64.pkg.tar.zst` |
 
 macOS is the only platform the sink supports. Windows and Linux users get a player and a
-renderer; the release notes say so. Nothing is signed: the quarantine removal line stays
-in the notes.
+renderer; the release notes say so. The macOS app is ad-hoc signed, not notarised (ADR-024):
+the quarantine removal line stays in the notes.
 
 ## 5. What the release notes must say
 

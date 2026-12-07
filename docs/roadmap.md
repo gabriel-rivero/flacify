@@ -145,13 +145,14 @@ Goal: a downloaded app that installs and starts without a terminal.
 Resume, per-step byte progress, a CUDA checkbox), full-band and cached files playing without
 the install, a worker that restarts after a death or a wedge, `flacify setup --cuda`,
 `flacify diagnose`, and packaging: the release workflow builds a per-user Windows `flacify-setup.exe`, an
-unsigned macOS `.dmg` with `Flacify.app`, and a Linux `.deb`.
+ad-hoc-signed macOS `.dmg` with `Flacify.app`, and a Linux `.deb`.
 
 Ad-hoc signed, not notarised: the macOS `.app` is sealed with an ad-hoc signature so a
-download is not "damaged" (ADR-024), but Gatekeeper still needs `xattr -dr
-com.apple.quarantine` (or right-click → Open) the first time. The `flacify-setup.exe` and
-`.deb` are unsigned. A Developer ID and notarisation wait on a certificate and are deferred,
-with the rest of the v0.3 leftovers, to [Not on the roadmap](#not-on-the-roadmap).
+download is not reported "damaged" (ADR-024), but Gatekeeper still needs `xattr -dr
+com.apple.quarantine` (or System Settings → Privacy & Security → Open Anyway) the first time. The
+`flacify-setup.exe` and `.deb` are unsigned. A Developer ID and notarisation wait on a
+certificate and are deferred, with the rest of the v0.3 leftovers, to
+[Not on the roadmap](#not-on-the-roadmap).
 
 Exit: a clean machine installs from the window, plays a file, and a second run uses the
 install without contacting the network — met, with ad-hoc-signed macOS artifacts.

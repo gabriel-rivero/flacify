@@ -730,13 +730,17 @@ when an identity is given, and none was configured.
 cost) to `tauri build`, so the bundler seals the finished bundle and its resources. A
 `vars.APPLE_SIGNING_IDENTITY` repository variable overrides the `-` once a real identity
 exists, so the same job becomes the notarised one without a workflow change. The README leads
-with `xattr -dr com.apple.quarantine` (which fixes a damaged copy) and keeps right-click →
-Open as the option that works on a valid-but-unnotarised build.
+with `xattr -dr com.apple.quarantine` (which clears both this block and a damaged older copy) and
+names System Settings → Privacy & Security → Open Anyway for a user without a terminal, since
+recent macOS removed the right-click → Open bypass.
 
 **Consequences:**
-- A downloaded app is no longer "damaged"; Gatekeeper shows the one-time "unidentified
-  developer" prompt, which right-click → Open clears. Verified by quarantining the built app
-  and confirming `syspolicyd` prompts instead of terminating it.
+- The scan no longer errors: the damaged build's `syspolicyd` logged `Returning match error
+  … NSOSStatusErrorDomain -67056` and killed the process with no prompt, whereas the ad-hoc build
+  logs `evaluateScanResult: 0` and `Prompt shown … waiting for response` — the one-time
+  "unidentified developer" prompt, which a user answers with Open. A headless `open` leaves that
+  prompt unanswered and syspolicyd still terminates it, so "prompt appears" is what was verified,
+  not "the prompt was accepted".
 - `codesign --verify --deep --strict` passes on the bundle; `spctl --assess` still rejects it,
   because ad-hoc signing is not notarisation. That is the gate the certificate buys, not a bug.
 - Ad-hoc signing does not improve the Windows or `.deb` artifacts, which have their own gates.

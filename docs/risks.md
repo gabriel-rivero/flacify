@@ -60,7 +60,7 @@ artifact. Trigger: you catch yourself saying "it sounds better to me".
 | R10 | A/B desyncs and the comparison lies | M | H | fixed-depth backpressure, disable A/B when depth is short | toggle changes content position |
 | R11 | cache grows without bound | M | M | LRU cap, manifest, per-key sizes, show usage | disk complaints |
 | R12 | 3.3 GB download fails on flaky networks | H | M | resume, checksum, mirror, manual-file escape hatch | support threads about "download stuck" |
-| R13 | macOS notarisation blocks first launch | M | M | deferred; unsigned `.dmg` with right-click → Open, documented per release | Gatekeeper dialog |
+| R13 | macOS notarisation blocks first launch | M | M | ad-hoc signed so a download is not "damaged" (ADR-024); notarisation deferred, `xattr -dr com.apple.quarantine` documented per release | Gatekeeper dialog |
 | R14 | loudness matching pumps on dynamic music | M | M | BS.1770 momentary, 1 s smoothing, dynamic-track test | audible breathing on toggle |
 | R15 | stereo image shifts (channels enhanced independently) | M | M | evaluate mid/side; keep the stereo tensor joint through the model | narrow/wide A/B difference |
 | R16 | hallucination on transients and sibilance | M | M | bypass on full-band input; artifact metrics; per-genre corpus | "sounds metallic/smeared" |

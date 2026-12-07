@@ -288,8 +288,8 @@ jobs:
 
             - **macOS:** `flacify_${{ needs.version.outputs.value }}_aarch64.dmg`. The app is ad-hoc
               signed but not notarised: run `xattr -dr com.apple.quarantine /Applications/flacify.app`
-              after copying it out of the dmg (right-click, then Open works on a validly-signed
-              build too).
+              after copying it out of the dmg, or approve it once in System Settings → Privacy &
+              Security → Open Anyway.
             - **Windows:** `flacify-setup.exe` (per-user install) or the raw `flacify.exe`.
             - **Linux:** `flacify_${{ needs.version.outputs.value }}_amd64.deb` for Debian and Ubuntu, or
               `flacify-bin-${{ needs.version.outputs.value }}-1-x86_64.pkg.tar.zst` for Arch (`pacman -U`).

@@ -100,7 +100,21 @@ jobs:
         # From the crate directory: the CLI runs `beforeBuildCommand` there, and the
         # bundler resolves `frontendDist` against the config's own folder.
         working-directory: crates/desktop
+        env:
+          # Without an identity the bundler leaves the inner binary's linker signature,
+          # which no longer matches the bundle, so `codesign --verify` fails and Gatekeeper
+          # kills a downloaded copy as damaged (ADR-024). `-` is ad-hoc: no certificate.
+          # A `vars.APPLE_SIGNING_IDENTITY` Developer ID overrides it for notarisation.
+          APPLE_SIGNING_IDENTITY: ${{ vars.APPLE_SIGNING_IDENTITY || '-' }}
         run: ./ui/node_modules/.bin/tauri build
+
+      - name: Check the app bundle signature is valid
+        # The check a damaged copy fails (ADR-024). Runs from the repo root: the bundle
+        # lands under the workspace target, not the crate's.
+        run: |
+          APP="$(ls -d target/release/bundle/macos/*.app | head -1)"
+          test -n "$APP" || { echo "no .app bundle was produced"; exit 1; }
+          codesign --verify --deep --strict --verbose=2 "$APP"
 
       # The CLI is still shipped: it is the renderer, the batch tool and the measurement
       # harness, and the app shell replaces none of those.
@@ -272,9 +286,10 @@ jobs:
             the zero-byte step. Moving to the next track, and the auto-advance at a track's end,
             open the same prompt as a click.
 
-            - **macOS:** `flacify_${{ needs.version.outputs.value }}_aarch64.dmg`. Nothing is signed yet;
-              right-click, then Open, or run
-              `xattr -dr com.apple.quarantine /Applications/flacify.app`.
+            - **macOS:** `flacify_${{ needs.version.outputs.value }}_aarch64.dmg`. The app is ad-hoc
+              signed but not notarised: run `xattr -dr com.apple.quarantine /Applications/flacify.app`
+              after copying it out of the dmg (right-click, then Open works on a validly-signed
+              build too).
             - **Windows:** `flacify-setup.exe` (per-user install) or the raw `flacify.exe`.
             - **Linux:** `flacify_${{ needs.version.outputs.value }}_amd64.deb` for Debian and Ubuntu, or
               `flacify-bin-${{ needs.version.outputs.value }}-1-x86_64.pkg.tar.zst` for Arch (`pacman -U`).

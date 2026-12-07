@@ -122,8 +122,15 @@ which builds and attaches:
   (`sudo pacman -U flacify-bin-1.5.0-1-x86_64.pkg.tar.zst`). The binary needs only alsa,
   libc and libgcc to link; GL, X11 and Wayland are opened when the window starts.
 
-Nothing is signed or notarised yet: on macOS, right-click → Open (or
-`xattr -dr com.apple.quarantine /Applications/Flacify.app`) the first time. The first
+The macOS app is ad-hoc signed but not notarised (ADR-024). On a downloaded copy, clear the
+quarantine flag first, which also fixes a "damaged and can't be opened" dialog:
+
+```sh
+xattr -dr com.apple.quarantine /Applications/flacify.app
+```
+
+Right-click → Open also works, but only on a validly-signed build; an old download that still
+says "damaged" needs the `xattr` line. The first
 `flacify play` opens a setup screen and downloads the Python sidecar, wheels and weights
 (about 6.9 GB with the CUDA wheels); `flacify setup` does the same from a terminal. A
 full-band file or an already-cached render plays without the model.
@@ -155,7 +162,7 @@ See [`docs/vision.md`](docs/vision.md).
 | [`docs/dependencies.md`](docs/dependencies.md) | crates in the tree and considered, model runtime, artifacts, licences |
 | [`docs/risks.md`](docs/risks.md) | risk register, kill criteria |
 | [`docs/backlog.md`](docs/backlog.md) | epics and issue drafts, in build order |
-| [`docs/decisions.md`](docs/decisions.md) | ADR-001 … ADR-023 with status and outcomes |
+| [`docs/decisions.md`](docs/decisions.md) | ADR-001 … ADR-024 with status and outcomes |
 | [`docs/measurements.md`](docs/measurements.md) | every number, with the machine and the date behind it |
 | [`docs/release-1.0.md`](docs/release-1.0.md) | the release checklist, and the evidence that closes each line |
 

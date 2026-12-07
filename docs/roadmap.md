@@ -147,13 +147,14 @@ the install, a worker that restarts after a death or a wedge, `flacify setup --c
 `flacify diagnose`, and packaging: the release workflow builds a per-user Windows `flacify-setup.exe`, an
 unsigned macOS `.dmg` with `Flacify.app`, and a Linux `.deb`.
 
-Signed by nobody: the `flacify-setup.exe`, `.dmg` and `.deb` are unsigned, and macOS
-Gatekeeper needs right-click → Open (or `xattr -dr com.apple.quarantine`). Signing waits
-on a certificate and is deferred, with the rest of the v0.3 leftovers, to
-[Not on the roadmap](#not-on-the-roadmap).
+Ad-hoc signed, not notarised: the macOS `.app` is sealed with an ad-hoc signature so a
+download is not "damaged" (ADR-024), but Gatekeeper still needs `xattr -dr
+com.apple.quarantine` (or right-click → Open) the first time. The `flacify-setup.exe` and
+`.deb` are unsigned. A Developer ID and notarisation wait on a certificate and are deferred,
+with the rest of the v0.3 leftovers, to [Not on the roadmap](#not-on-the-roadmap).
 
 Exit: a clean machine installs from the window, plays a file, and a second run uses the
-install without contacting the network — met, with unsigned artifacts.
+install without contacting the network — met, with ad-hoc-signed macOS artifacts.
 
 ## v0.4 — streaming and cache polish
 
@@ -456,7 +457,7 @@ the second has no trigger yet.
 |---|---|---|
 | Playhead-priority rendering and seek-during-render (V4-6 remainder) | The renderer walks segments in order, so a seek into an unrendered part of a track renders everything before it. `docs/v1.0-plan.md` D14 keeps it out of 1.0. | the first report of a long seek during a cold render, or 1.1 |
 | Bounded memory on the first play (V4-8c) | The progressive path holds the decoded track and a frontier that never releases a published second: about 1.4 GB each per hour. Only a complete entry is bounded. 1.0's bounded rings serve `--live`, not the default path (D13). | 1.1, after `--live` has evidence |
-| macOS signing and notarisation (E7-4) | Needs a paid Apple Developer certificate. The unsigned `.dmg` installs with right-click → Open, or `xattr -dr com.apple.quarantine`. Deferred 2026-11-17; it will be paid for eventually. | the certificate, or a release handed to anyone who will not read the README |
+| macOS notarisation (E7-4) | Ad-hoc signing landed (ADR-024), so a download is no longer "damaged"; notarisation needs a paid Apple Developer certificate and only removes the one-time Gatekeeper prompt. The `.dmg` installs with `xattr -dr com.apple.quarantine`. Deferred 2026-11-17. | the certificate, or a release handed to anyone who will not read the README |
 | Windows and Linux code signing | Same shape: a certificate and a price, and SmartScreen/AV warnings do not block the install. | the certificate |
 | RAM/VRAM detection for the hardware gate | The CPU warning and passthrough cover the case that hurts (v0.3 exit). | a report of the app wedging a low-memory machine |
 | Auto-detecting an NVIDIA GPU | The CUDA checkbox and `flacify setup --cuda` cover it, and a wrong guess downloads 2.7 GiB more. | a second CUDA user, or a wrong guess becoming likely |

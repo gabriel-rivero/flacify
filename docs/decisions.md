@@ -707,3 +707,38 @@ yt-dlp already owns.
 - Cookies apply to search and listing too, so recommendations personalize slightly.
 - The bot-check wording is the documented form; a miss returns `Other` rather than a wrong
   action, so it is safe to extend when a real failure names a new phrase.
+
+---
+
+## ADR-024 — The macOS app is ad-hoc signed, because an unsealed bundle reads as damaged
+
+**Status:** accepted, 2026-12-07. Supersedes the "signed by nobody" stance in the roadmap
+for the ad-hoc case; a Developer ID + notarisation still waits on a certificate.
+
+**Context:** The 1.5.0 `.dmg` shipped a `flacify.app` that Gatekeeper kills a few seconds
+after a browser download opens it. `codesign --verify` and `spctl --assess` both failed with
+"code has no resources but signature indicates they must be present": the bundler left the
+inner binary with its linker signature (`flags=0x20002(adhoc,linker-signed)`,
+`Sealed Resources=none`, no `CodeResources`) while the bundle has `icon.icns`, so the
+signature no longer matched the bundle. With `com.apple.quarantine` set, `syspolicyd` scanned,
+errored (`NSOSStatusErrorDomain -67056`), and reported `Terminating process due to Gatekeeper
+rejection` — the "damaged and can't be opened" dialog. Right-click → Open does not clear a
+*damaged* app; only `xattr -dr com.apple.quarantine` did. Tauri signs the finished bundle only
+when an identity is given, and none was configured.
+
+**Decision:** The release job passes `APPLE_SIGNING_IDENTITY: -` (ad-hoc, no certificate, no
+cost) to `tauri build`, so the bundler seals the finished bundle and its resources. A
+`vars.APPLE_SIGNING_IDENTITY` repository variable overrides the `-` once a real identity
+exists, so the same job becomes the notarised one without a workflow change. The README leads
+with `xattr -dr com.apple.quarantine` (which fixes a damaged copy) and keeps right-click →
+Open as the option that works on a valid-but-unnotarised build.
+
+**Consequences:**
+- A downloaded app is no longer "damaged"; Gatekeeper shows the one-time "unidentified
+  developer" prompt, which right-click → Open clears. Verified by quarantining the built app
+  and confirming `syspolicyd` prompts instead of terminating it.
+- `codesign --verify --deep --strict` passes on the bundle; `spctl --assess` still rejects it,
+  because ad-hoc signing is not notarisation. That is the gate the certificate buys, not a bug.
+- Ad-hoc signing does not improve the Windows or `.deb` artifacts, which have their own gates.
+- A real Developer ID needs no code change: set the repo variable and add the notarisation
+  secrets (`APPLE_ID`/`APPLE_PASSWORD`/`APPLE_TEAM_ID` or an App Store Connect key).

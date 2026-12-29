@@ -163,7 +163,7 @@ fn main() -> Result<(), String> {
             let jump = (2.0 * std::f32::consts::PI * TONE_HZ / rate as f32).sin() * AMPLITUDE * 4.0;
             device
                 .build_input_stream(
-                    &config.clone().into(),
+                    (*config).into(),
                     move |data: &[f32], _: &cpal::InputCallbackInfo| {
                         let mut block_peak: f32 = 0.0;
                         for frame in data.chunks(in_channels) {
@@ -202,7 +202,7 @@ fn main() -> Result<(), String> {
         let step = 2.0 * std::f32::consts::PI * TONE_HZ / rate as f32;
         output_device
             .build_output_stream(
-                &output_config.clone().into(),
+                output_config.into(),
                 move |data: &mut [f32], _: &cpal::OutputCallbackInfo| {
                     if !running.load(Ordering::Relaxed) || silent {
                         data.fill(0.0);

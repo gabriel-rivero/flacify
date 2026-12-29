@@ -5,10 +5,10 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use flacify::{decode, flac};
-use symphonia::core::formats::FormatOptions;
+use symphonia::core::formats::probe::Hint;
+use symphonia::core::formats::{FormatOptions, TrackType};
 use symphonia::core::io::MediaSourceStream;
 use symphonia::core::meta::MetadataOptions;
-use symphonia::core::probe::Hint;
 
 static NEXT_FILE: AtomicU32 = AtomicU32::new(0);
 
@@ -245,18 +245,27 @@ fn given_a_written_file_when_probed_then_symphonia_reports_48k_stereo_24_bit() {
     );
     let mut hint = Hint::new();
     hint.with_extension("flac");
-    let probed = symphonia::default::get_probe()
-        .format(
+    let format = symphonia::default::get_probe()
+        .probe(
             &hint,
             source,
-            &FormatOptions::default(),
-            &MetadataOptions::default(),
+            FormatOptions::default(),
+            MetadataOptions::default(),
         )
         .expect("probing the written flac");
-    let track = probed.format.default_track().expect("a default track");
-    let params = &track.codec_params;
+    let track = format
+        .default_track(TrackType::Audio)
+        .expect("a default track");
+    let params = track
+        .codec_params
+        .as_ref()
+        .and_then(|params| params.audio())
+        .expect("audio codec parameters");
 
     assert_eq!(params.sample_rate, Some(48_000));
-    assert_eq!(params.channels.map(|channels| channels.count()), Some(2));
+    assert_eq!(
+        params.channels.as_ref().map(|channels| channels.count()),
+        Some(2)
+    );
     assert_eq!(params.bits_per_sample, Some(24));
 }

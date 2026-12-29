@@ -185,9 +185,10 @@ impl FirstRun {
 }
 
 impl eframe::App for FirstRun {
-    fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
         if let Some(player) = &mut self.player {
-            player.update(ctx, frame);
+            player.ui(ui, frame);
             return;
         }
 
@@ -196,7 +197,7 @@ impl eframe::App for FirstRun {
             self.open_player();
         }
 
-        egui::CentralPanel::default().show(ctx, |ui| {
+        egui::CentralPanel::default().show(ui, |ui| {
             ui.add_space(12.0);
             ui.label(egui::RichText::new("flacify").size(20.0).strong());
             ui.add_space(4.0);

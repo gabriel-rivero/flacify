@@ -1470,7 +1470,8 @@ fn window_from_segment(
 }
 
 impl eframe::App for PlayerApp {
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
         if self.title_dirty {
             self.title_dirty = false;
             let name = self
@@ -1488,7 +1489,7 @@ impl eframe::App for PlayerApp {
                 .raw
                 .dropped_files
                 .iter()
-                .filter_map(|file| file.path.clone())
+                .map(|file| file.path().to_path_buf())
                 .collect()
         });
         if !dropped.is_empty() {
@@ -1504,7 +1505,7 @@ impl eframe::App for PlayerApp {
         let mut previous = false;
         // A focused text field owns the keyboard: `b` in `youtu.be` is a letter, not a
         // track change, and space in a paste must not toggle the A/B switch.
-        if !ctx.wants_keyboard_input() {
+        if !ctx.egui_wants_keyboard_input() {
             let engine = &self.engine;
             let controls = &engine.controls;
             ctx.input(|input| {
@@ -1542,7 +1543,7 @@ impl eframe::App for PlayerApp {
             self.previous_track();
         }
 
-        egui::CentralPanel::default().show(ctx, |ui| self.draw_transport(ui));
+        egui::CentralPanel::default().show(ui, |ui| self.draw_transport(ui));
     }
 }
 
@@ -1706,14 +1707,15 @@ impl EmptyApp {
 }
 
 impl eframe::App for EmptyApp {
-    fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
         match &mut self.state {
             EmptyState::Player(player) => {
-                player.update(ctx, frame);
+                player.ui(ui, frame);
                 return;
             }
             EmptyState::Setup(setup) => {
-                setup.update(ctx, frame);
+                setup.ui(ui, frame);
                 return;
             }
             EmptyState::Waiting => {}
@@ -1726,7 +1728,7 @@ impl eframe::App for EmptyApp {
                 .raw
                 .dropped_files
                 .iter()
-                .filter_map(|file| file.path.clone())
+                .map(|file| file.path().to_path_buf())
                 .collect()
         });
         if !dropped.is_empty() {
@@ -1735,7 +1737,7 @@ impl eframe::App for EmptyApp {
             return;
         }
 
-        egui::CentralPanel::default().show(ctx, |ui| {
+        egui::CentralPanel::default().show(ui, |ui| {
             ui.add_space(12.0);
             ui.label(egui::RichText::new("flacify").size(20.0).strong());
             ui.add_space(4.0);

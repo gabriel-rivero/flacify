@@ -1,6 +1,6 @@
 # Decisions
 
-Status: current, 2026-12-03. One page per decision: context, decision, consequences.
+Status: current, 2026-12-29. One page per decision: context, decision, consequences.
 Reopen a decision by adding a superseding ADR, not by editing the old one.
 
 **ADR-009 is unresolved.** No record of what it was meant to decide exists in this repo
@@ -746,3 +746,46 @@ recent macOS removed the right-click → Open bypass.
 - Ad-hoc signing does not improve the Windows or `.deb` artifacts, which have their own gates.
 - A real Developer ID needs no code change: set the repo variable and add the notarisation
   secrets (`APPLE_ID`/`APPLE_PASSWORD`/`APPLE_TEAM_ID` or an App Store Connect key).
+
+---
+
+## ADR-025 — The front end types the framework stopped shipping itself
+
+**Status:** accepted, 2026-12-29. Applies the 2026-12-29 dependency refresh: symphonia 0.6,
+eframe 0.38, cpal 0.18, lofty 0.26, base64 0.23, tauri 2.13, svelte 5.63, vite 8,
+typescript 6.
+
+**Context:** The refresh is routine except for one question it opened. Svelte 5.60 stopped
+declaring `*.svelte` as a global module, and TypeScript 6 (and 7, tsgo) checks side-effect
+imports such as `./app.css` by default, so `npx tsc --noEmit` — which CI runs — failed on
+`main.ts`'s two imports as soon as svelte moved off 5.59. `svelte-check` suggests
+`@sveltejs/ts-content-mapper` to fix it: a 0.2.x dev dependency that maps Svelte files to
+something the type checker understands. TypeScript 5.9 with svelte 5.59 still passed, so
+the alternative was to hold the front end at the old tree.
+
+**Decision:** `crates/desktop/ui/src/env.d.ts` carries the two declarations the toolchain no
+longer provides: `/// <reference types="vite/client" />` for the CSS import, and
+`declare module "*.svelte"` exporting a Svelte `Component<Record<string, unknown>>`. No
+content-mapper dependency is added; the shim is seven lines of checked-in types and moves
+with `typescript` when the next major changes the rules again.
+
+The rest of the refresh has no decision of its own: it is `cargo update` plus the API
+changes each new major documents — `symphonia` 0.6's `probe` returning the reader and
+`AudioDecoder`/`GenericAudioBufferRef` (decoders still apply the packet trim themselves),
+`eframe` 0.38's `App::ui(&mut Ui, …)` replacing `update(&Context, …)`, `cpal` 0.18's
+`StreamConfig` arriving by value because it is `Copy`, `lofty` 0.26's `Accessor::date`
+(`Timestamp`) replacing `Accessor::year`. `deny.toml`'s ignore list was rewritten to match
+the advisories that actually fire now: `quick-xml` and `proc-macro-error` left the tree,
+`paste` now arrives through `lofty`, and the advisory IDs for `ttf-parser` and the
+`zvariant`/`zbus_names` pair had drifted from the database.
+
+**Consequences:**
+- The front end stays current without carrying a 0.2.x dependency for type declarations;
+  the cost is that the `*.svelte` shim is untyped enough that a component's props are not
+  checked through `tsc` alone (`svelte-check` covers that, and it already reported errors
+  before this refresh, so it is not yet a CI gate).
+- A future svelte or typescript major will break `tsc` again, and this ADR says to fix it
+  in `env.d.ts` rather than by pinning the old tree.
+- `deny.toml` now sets `unmaintained = "all"`, so an unmaintained crate in a dependency
+  fails the check instead of a cargo-deny default deciding it; the five ignores are
+  reassessed on the next egui, lofty or winit bump.

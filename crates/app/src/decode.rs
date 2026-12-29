@@ -10,13 +10,13 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result};
 use flacify_core::dsp::resample::Resampler;
 use flacify_core::SAMPLE_RATE;
-use symphonia::core::audio::{AudioBufferRef, SampleBuffer, SignalSpec};
-use symphonia::core::codecs::{Decoder, DecoderOptions};
+use symphonia::core::audio::{AudioSpec, GenericAudioBufferRef};
+use symphonia::core::codecs::audio::{AudioDecoder, AudioDecoderOptions};
 use symphonia::core::errors::Error as SymphoniaError;
-use symphonia::core::formats::{FormatOptions, FormatReader};
+use symphonia::core::formats::probe::Hint;
+use symphonia::core::formats::{FormatOptions, FormatReader, TrackType};
 use symphonia::core::io::MediaSourceStream;
 use symphonia::core::meta::MetadataOptions;
-use symphonia::core::probe::Hint;
 
 /// Decoded audio in the order the stream carries it.
 #[derive(Debug)]
@@ -59,12 +59,12 @@ impl AudioStream {
         let (layout, first) = source
             .pull()?
             .with_context(|| format!("{} decoded no audio", path.display()))?;
-        let channels = layout.channels.count();
+        let channels = layout.channels().count();
         anyhow::ensure!(channels > 0, "{} has no channels", path.display());
 
         Ok(Self {
             source,
-            sample_rate: layout.rate,
+            sample_rate: layout.rate(),
             channels,
             pending: Some(first),
         })
@@ -136,8 +136,8 @@ struct PacketSource {
     path: PathBuf,
     format: Box<dyn FormatReader>,
     track_id: u32,
-    decoder: Box<dyn Decoder>,
-    layout: Option<SignalSpec>,
+    decoder: Box<dyn AudioDecoder>,
+    layout: Option<AudioSpec>,
 }
 
 impl PacketSource {
@@ -151,24 +151,28 @@ impl PacketSource {
             hint.with_extension(extension);
         }
 
-        let probed = symphonia::default::get_probe()
-            .format(
+        let format = symphonia::default::get_probe()
+            .probe(
                 &hint,
                 source,
-                &FormatOptions::default(),
-                &MetadataOptions::default(),
+                FormatOptions::default(),
+                MetadataOptions::default(),
             )
             .with_context(|| format!("probing {}", path.display()))?;
-        let format = probed.format;
 
         let track = format
-            .default_track()
+            .default_track(TrackType::Audio)
             .with_context(|| format!("{} has no default track", path.display()))?;
         let track_id = track.id;
-        let codec_params = track.codec_params.clone();
+        let codec_params = track
+            .codec_params
+            .as_ref()
+            .and_then(|params| params.audio())
+            .cloned()
+            .with_context(|| format!("{} has no audio codec parameters", path.display()))?;
 
         let decoder = symphonia::default::get_codecs()
-            .make(&codec_params, &DecoderOptions::default())
+            .make_audio_decoder(&codec_params, &AudioDecoderOptions::default())
             .with_context(|| format!("{} uses an unsupported codec", path.display()))?;
 
         Ok(Self {
@@ -181,10 +185,11 @@ impl PacketSource {
     }
 
     /// Pull packets until one decodes, returning the stream's layout and its samples.
-    fn pull(&mut self) -> Result<Option<(SignalSpec, Chunk)>> {
+    fn pull(&mut self) -> Result<Option<(AudioSpec, Chunk)>> {
         loop {
             let packet = match self.format.next_packet() {
-                Ok(packet) => packet,
+                Ok(Some(packet)) => packet,
+                Ok(None) => return Ok(None),
                 Err(SymphoniaError::IoError(error))
                     if error.kind() == std::io::ErrorKind::UnexpectedEof =>
                 {
@@ -194,7 +199,7 @@ impl PacketSource {
                     return Err(error).with_context(|| format!("demuxing {}", self.path.display()))
                 }
             };
-            if packet.track_id() != self.track_id {
+            if packet.track_id != self.track_id {
                 continue;
             }
 
@@ -218,14 +223,14 @@ impl PacketSource {
                 }
             };
 
-            let layout = *decoded.spec();
-            match self.layout {
+            let layout = decoded.spec().clone();
+            match &self.layout {
                 Some(expected) => anyhow::ensure!(
-                    layout == expected,
+                    &layout == expected,
                     "{} changes its audio layout mid-stream",
                     self.path.display()
                 ),
-                None => self.layout = Some(layout),
+                None => self.layout = Some(layout.clone()),
             }
 
             return Ok(Some((layout, chunk_from(decoded))));
@@ -234,13 +239,13 @@ impl PacketSource {
 }
 
 /// Copy one decoded packet into planar f32.
-fn chunk_from(decoded: AudioBufferRef<'_>) -> Chunk {
+fn chunk_from(decoded: GenericAudioBufferRef<'_>) -> Chunk {
     let frames = decoded.frames();
-    let mut buffer = SampleBuffer::<f32>::new(frames as u64, *decoded.spec());
-    buffer.copy_planar_ref(decoded);
+    let mut planes: Vec<Vec<f32>> = Vec::new();
+    decoded.copy_to_vecs_planar(&mut planes);
     Chunk {
         frames,
-        planar: buffer.samples().to_vec(),
+        planar: planes.concat(),
     }
 }
 
@@ -277,7 +282,9 @@ pub fn tags(path: &Path) -> Tags {
         title: tag.and_then(|tag| clean(tag.title())),
         artist: tag.and_then(|tag| clean(tag.artist())),
         album: tag.and_then(|tag| clean(tag.album())),
-        year: tag.and_then(Accessor::year),
+        year: tag
+            .and_then(|tag| tag.date())
+            .map(|date| u32::from(date.year)),
         track_no: tag.and_then(Accessor::track),
         duration_secs: (seconds > 0.0).then_some(seconds),
         picture: tag
@@ -324,22 +331,26 @@ pub fn decode_bytes(bytes: &[u8]) -> Result<Decoded> {
     let stream = MediaSourceStream::new(Box::new(source), Default::default());
     let mut hint = Hint::new();
     hint.with_extension("flac");
-    let probed = symphonia::default::get_probe()
-        .format(
+    let mut reader = symphonia::default::get_probe()
+        .probe(
             &hint,
             stream,
-            &FormatOptions::default(),
-            &MetadataOptions::default(),
+            FormatOptions::default(),
+            MetadataOptions::default(),
         )
         .context("probing the FLAC bytes")?;
-    let mut reader = probed.format;
     let track = reader
-        .default_track()
+        .default_track(TrackType::Audio)
         .context("the FLAC stream has no track")?;
     let track_id = track.id;
-    let spec = track.codec_params.clone();
+    let spec = track
+        .codec_params
+        .as_ref()
+        .and_then(|params| params.audio())
+        .cloned()
+        .context("the FLAC stream has no audio codec parameters")?;
     let mut decoder = symphonia::default::get_codecs()
-        .make(&spec, &DecoderOptions::default())
+        .make_audio_decoder(&spec, &AudioDecoderOptions::default())
         .context("building the FLAC decoder")?;
 
     let channels = spec
@@ -351,7 +362,8 @@ pub fn decode_bytes(bytes: &[u8]) -> Result<Decoded> {
     let mut planes: Vec<Vec<f32>> = vec![Vec::new(); channels];
     loop {
         let packet = match reader.next_packet() {
-            Ok(packet) => packet,
+            Ok(Some(packet)) => packet,
+            Ok(None) => break,
             // `UnexpectedEof` here is how symphonia reports the end of a well-formed
             // stream, not a truncation; [`AudioStream::pull`] treats it as `None` too. A
             // truncated frame instead surfaces from `decode` below.
@@ -362,7 +374,7 @@ pub fn decode_bytes(bytes: &[u8]) -> Result<Decoded> {
             }
             Err(error) => return Err(error).context("reading the FLAC bytes"),
         };
-        if packet.track_id() != track_id {
+        if packet.track_id != track_id {
             continue;
         }
         let decoded = decoder.decode(&packet).context("decoding a FLAC packet")?;

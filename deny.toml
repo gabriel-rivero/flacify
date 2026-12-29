@@ -2,20 +2,20 @@
 db-path = "~/.cargo/advisory-db"
 db-urls = ["https://github.com/rustsec/advisory-db"]
 yanked = "warn"
+# Report unmaintained crates in dependencies, not only in this workspace, so the ignore
+# list below is what keeps the check green instead of a cargo-deny default that changed.
+unmaintained = "all"
 
-# Everything below arrives with the egui/eframe or Tauri/gtk windowing stack and none of it
-# is on the path of a .wav or .mp3: the two quick-xml vulnerabilities need untrusted XML,
-# which this app never parses, and the unmaintained crates are Linux glue with no patched
-# release to move to. Revisit when egui moves past 0.30 (roadmap: the platform-coverage gap).
+# Everything below is unmaintained glue with no patched release to move to, and none of it is
+# on the path of a .wav or an .mp3: `paste` is a proc macro lofty builds with, `ttf-parser`
+# arrives through winit's Wayland decorations, and the zvariant/zbus pair is accesskit's Linux
+# accessibility bridge under egui-winit. Re-check on the next egui, loft, or winit bump.
 ignore = [
-    "RUSTSEC-2024-0370", # proc-macro-error, unmaintained, no fixed release (glib-macros 0.18, Linux only)
-    "RUSTSEC-2024-0436", # paste, unmaintained (pulled in by the font stack)
-    "RUSTSEC-2026-0192", # quick-xml: quadratic duplicate-attribute check
-    "RUSTSEC-2026-0194", # quick-xml: unbounded namespace allocation
-    "RUSTSEC-2026-0195", # ttf-parser, unmaintained
-    "RUSTSEC-2026-0370", # zbus_names, unmaintained (Linux only)
-    "RUSTSEC-2026-0371", # zvariant, unmaintained (Linux only)
-    "RUSTSEC-2026-0372", # zvariant_derive, unmaintained (Linux only)
+    "RUSTSEC-2024-0436", # paste, unmaintained (proc macro under lofty)
+    "RUSTSEC-2026-0192", # ttf-parser, unmaintained (sctk-adwaita -> winit, Linux Wayland)
+    "RUSTSEC-2026-0370", # zvariant, unmaintained (accesskit_unix, Linux only)
+    "RUSTSEC-2026-0371", # zbus_names, unmaintained (accesskit_unix, Linux only)
+    "RUSTSEC-2026-0372", # zvariant_derive, unmaintained (accesskit_unix, Linux only)
 ]
 
 [licenses]

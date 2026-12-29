@@ -505,7 +505,7 @@ impl Output {
         let display_generated = mixer.display_generated();
         let (stream, failures, config) = open_with_fallback(
             &self.device,
-            self.config.clone(),
+            self.config,
             self.format,
             &mixer,
             self.channels,
@@ -716,7 +716,7 @@ impl Input {
     {
         let mut block = vec![0.0f32; MAX_FRAMES * self.channels];
         let stream = self.device.build_input_stream(
-            &self.config,
+            self.config,
             move |data: &[T], _: &cpal::InputCallbackInfo| {
                 let len = data.len().min(block.len());
                 for (sample, converted) in data[..len].iter().zip(block[..len].iter_mut()) {
@@ -771,7 +771,7 @@ fn open_with_fallback(
         config.buffer_size = buffer_size;
         let (failures, receiver) = mpsc::channel();
         match open(device, &config, format, mixer.clone(), channels, failures) {
-            Ok(stream) => return Ok((stream, receiver, config.clone())),
+            Ok(stream) => return Ok((stream, receiver, config)),
             Err(error) => {
                 tracing::warn!(%error, "output stream refused a {:?} buffer", buffer_size);
                 first_error = first_error.or(Some(error));
@@ -818,7 +818,7 @@ where
 {
     let mut scratch = vec![0.0f32; MAX_FRAMES * channels.max(1)];
     let stream = device.build_output_stream(
-        config,
+        *config,
         move |data: &mut [T], _: &cpal::OutputCallbackInfo| {
             fill_device_buffer(&mut mixer, &mut scratch, data);
         },

@@ -1,6 +1,6 @@
 # Dependencies
 
-Status: current, 2026-12-03. Versions are deliberately unpinned; pin them in
+Status: current, 2026-12-29. Versions are deliberately unpinned; pin them in
 `Cargo.toml` at v0.1 and let `cargo update` move them.
 
 The rule: **the shipped binary must not contain Python.** If a dependency needs a
@@ -35,7 +35,7 @@ not offer the flag yet; use `flacify setup --cuda` on the CUDA machine.
 
 ## Rust crates
 
-Sixteen direct dependencies, and `cargo deny check bans licenses sources advisories`
+Twenty-one direct dependencies, and `cargo deny check bans licenses sources advisories`
 in CI is what keeps the list honest. The tables below are the ones in `Cargo.lock`
 today; a crate that is not there is not used, whatever an earlier plan said.
 
@@ -43,12 +43,12 @@ today; a crate that is not there is not used, whatever an earlier plan said.
 
 | crate | where | why | risk |
 |---|---|---|---|
-| `symphonia` | app | demux + decode MP3, AAC, FLAC, Vorbis, WAV, MP4, OGG. Not ALAC or Opus: those codecs are not enabled, which is why a URL is fetched as FLAC | MPL-2.0: file-level copyleft, fine to link, don't fork silently |
-| `cpal` | app | one audio output and input API over CoreAudio / WASAPI / ALSA | device matrix is the real cost, not the crate |
+| `symphonia` | app | demux + decode MP3, AAC, FLAC, Vorbis, WAV, MP4, OGG (0.6: `probe` hands back the reader, decoders are `AudioDecoder` + `GenericAudioBufferRef`, packets carry `trim_start`/`trim_end` which each decoder applies). Not ALAC or Opus: those codecs are not enabled, which is why a URL is fetched as FLAC | MPL-2.0: file-level copyleft, fine to link, don't fork silently |
+| `cpal` | app | one audio output and input API over CoreAudio / WASAPI / ALSA (0.18: `StreamConfig` goes to `build_*_stream` by value — it is `Copy` now) | device matrix is the real cost, not the crate |
 | `flacenc` | app | pure-Rust FLAC encoder for the cache and `enhance --out x.flac` | young; 24-bit round-trip verified 2026-11-17, streaming append still to check |
 | `hound` | app | WAV reading in `sink_probe` and writing in `enhance`/`wav.rs` | — |
-| `lofty` | app | reads the title/artist tag the window shows | — |
-| `eframe` | app | the `egui` window, still built for the CLI surface; `egui` arrives through it | skinning is manual; no Winamp `.wsz` for free |
+| `lofty` | app | reads the title/artist tag the window shows (0.26: `Accessor::date` returns a `Timestamp`, so the year comes from `date.year`; the `Accessor::year` accessor is gone) | — |
+| `eframe` | app | the `egui` window, still built for the CLI surface; `egui` arrives through it (0.38: `App::ui(&mut Ui, &mut Frame)` replaces `update(&Context, &mut Frame)`, so each front end wraps its body in `CentralPanel::show(ui, …)` and clones `ui.ctx()` for commands) | skinning is manual; no Winamp `.wsz` for free |
 | `tauri` | desktop | the app shell's window, IPC and bundler; the webview is the platform's own | two version series to keep aligned: the crate and `@tauri-apps/api` must match |
 | `tauri-build` | desktop | generates the context the `tauri!` macros need at build time | must not drift from `tauri` |
 | `tauri-plugin-dialog` | desktop | the folder picker the first run needs | the JS package and the crate version-check each other at build time |
@@ -97,6 +97,24 @@ developer conveniences, not build requirements.
 | `candle` / `burn` (for now) | reimplementing the graph and the vocoder is more work than exporting it; revisit if the runtime endgame in [`decisions.md`](decisions.md) moves |
 | any `libmpg123` / `ffmpeg` sys dependency | the first-run story stays trivial if decode is pure Rust |
 | a Rust inference runtime | the graph is run by `tools/worker.py` under the app's Python sidecar (ADR-010), so no ONNX, CUDA or Metal binding is linked |
+
+## Front end (`crates/desktop/ui`)
+
+The webview bundle is a second dependency tree with its own lockfile. npm moves minor
+versions; the versions the lock holds are the ones CI builds:
+
+| package | why | version series |
+|---|---|---|
+| `svelte` | the UI components | 5.60+, which no longer declares the `*.svelte` module globally |
+| `vite` + `@sveltejs/vite-plugin-svelte` | the bundle and the dev server the Tauri window loads | vite 8 with plugin 7 (plugin 6 is the last on vite 6) |
+| `typescript` | `tsc --noEmit` in CI | 6.x: newer than the baseline and stricter about side-effect imports, and 7.x (tsgo) rejected the same imports |
+| `svelte-check` | editor and `npm run check` diagnostics | 4.x; not part of CI, and it already reported errors before this tree moved |
+| `@tauri-apps/api`, `@tauri-apps/plugin-dialog`, `@tauri-apps/cli` | window, folder picker and bundler | must stay on the same series as the `tauri` crate (2.13 / 2.13 / plugin 2.9) or the bundler refuses |
+
+`src/env.d.ts` is the shim that keeps `tsc --noEmit` green on svelte 5.60+ and TypeScript
+6+: it references `vite/client` for the `./app.css` side-effect import and declares
+`*.svelte` as a Svelte `Component`, which the framework no longer does for you. The
+alternative, `@sveltejs/ts-content-mapper`, is a 0.2.x dev dependency; see ADR-025.
 
 ## External programs
 
@@ -233,8 +251,13 @@ move; it changes 1.1's options, not 1.0's.
 ### Advisories
 
 `deny.toml`'s `[advisories] ignore` list holds only crates with no patched release to move
-to, each saying where it comes from. A crate with a fix gets bumped, not listed: `serde_json`
-sat at 1.0.154 until RUSTSEC-2026-0649 and -0650 (both `RawValue` deserialization) were
-patched in 1.0.157. `proc-macro-error` (RUSTSEC-2024-0370, unmaintained) has no fixed
-release; it arrives through `glib-macros` 0.18 on the Linux gtk build only, and leaving it
-means a gtk-stack upgrade rather than a version bump.
+to, each saying where it comes from, and `unmaintained = "all"` makes the check report the
+ones sitting in dependencies (not just this workspace) so that list is what keeps it green.
+A crate with a fix gets bumped, not listed: `serde_json` sat at 1.0.154 until
+RUSTSEC-2026-0649 and -0650 (both `RawValue` deserialization) were patched in 1.0.157, and
+the 2026-12-29 bump dropped `quick-xml` (both DoS advisories) and `proc-macro-error`
+(RUSTSEC-2024-0370) along with `glib-macros` 0.18. What is left is five unmaintained advisories:
+`paste` (a proc macro under `lofty`), `ttf-parser` (winit's Wayland decorations), and
+`zvariant`/`zvariant_derive`/`zbus_names` (accesskit's Linux accessibility bridge under
+`egui-winit`). None is on a `.wav` or `.mp3` path, and each needs the upstream crate to move
+(lofty off `paste`, winit off `sctk-adwaita`, egui off `accesskit_unix`) rather than a version bump.

@@ -29,13 +29,13 @@ hound.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 symphonia.workspace = true
-cpal = "0.17.3"
-eframe = "0.30.0"
+cpal = "0.18.2"
+eframe = "0.38.1"
 blake3 = "1.8.7"
 serde.workspace = true
 serde_json.workspace = true
 arc-swap = "1.9.5"
-lofty = "0.22.2"
+lofty = "0.26.0"
 realfft.workspace = true
 
 # Already in `Cargo.lock` through `cpal`, `nix` and `libdbus-sys`; direct so a cancelled

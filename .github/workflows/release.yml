@@ -10,7 +10,7 @@ on:
       version:
         description: Version to build (must equal the workspace version in Cargo.toml)
         required: true
-        default: "1.5.1"
+        default: "1.5.2"
 
 permissions:
   contents: write
@@ -257,21 +257,27 @@ jobs:
           # looks like success.
           fail_on_unmatched_files: true
           body: |
-            flacify ${{ needs.version.outputs.value }}: a macOS download that opens, and a clean advisory check.
+            flacify ${{ needs.version.outputs.value }}: the same player on a current dependency tree.
 
-            **The macOS app no longer reads as damaged.** 1.5.0's `.app` carried a signature that
-            did not seal its own bundle, so Gatekeeper killed a downloaded copy a few seconds after
-            launch with "damaged and can't be opened". The release bundle is now ad-hoc signed as a
-            whole, so `codesign --verify` passes and the first launch is the ordinary
-            unidentified-developer prompt, not a kill. It is still not notarised: run
-            `xattr -dr com.apple.quarantine /Applications/flacify.app` after copying it out of the
-            dmg, or approve it once in System Settings → Privacy & Security → Open Anyway. A build
-            whose signature does not verify now fails the release instead of shipping.
+            **No behaviour change, and no new surface: this is the 2026-12-29 refresh of everything
+            the app is built on.** The decoder moves to `symphonia` 0.6 (`probe` hands back the
+            reader, decoders are `AudioDecoder`, the copy to planar f32 is the shipped
+            `copy_to_vecs_planar`); the CLI window to `eframe` 0.38 (`App::ui` over a `Ui`);
+            `cpal` 0.18 (`StreamConfig` is `Copy`), `lofty` 0.26 (`Accessor::date` replaces
+            `Accessor::year`), `base64` 0.23, and `tauri` 2.13 with the dialog plugin 2.9. The
+            gapless path is unchanged: symphonia's decoders still apply each packet's trim
+            themselves. The webview moves to svelte 5.63, vite 8, plugin-svelte 7 and
+            typescript 6; `src/env.d.ts` carries the `*.svelte` and `vite/client` types that
+            svelte 5.60+ and TypeScript 6 stopped supplying, instead of a content-mapper
+            dependency (ADR-025).
 
-            **Two JSON advisories fixed.** The lockfile moves `serde_json` to 1.0.157, which patches
-            RUSTSEC-2026-0649 and RUSTSEC-2026-0650 (both in `RawValue` deserialization). The
-            unmaintained `proc-macro-error` crate is on the Linux gtk build path only and has no
-            fixed release, so it is listed with its reason rather than left to fail the check.
+            **Advisories:** the bump drops `quick-xml` (both DoS advisories) and
+            `proc-macro-error` from the tree. `paste` now arrives through `lofty`, and the
+            `deny.toml` ignore list was rewritten against the IDs that actually fire
+            (`ttf-parser`, `zvariant`, `zbus_names`, `zvariant_derive` — all unmaintained Linux
+            glue, none on an audio path), with `unmaintained = "all"` so dependency crates are
+            reported rather than a cargo-deny default deciding. Every platform build, the test
+            suite, the docs check and cargo-deny are green on this tag.
 
             - **macOS:** `flacify_${{ needs.version.outputs.value }}_aarch64.dmg`. Ad-hoc signed, not
               notarised: run `xattr -dr com.apple.quarantine /Applications/flacify.app`

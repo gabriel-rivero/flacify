@@ -341,6 +341,7 @@ surface lives in the library, so a second front end can call `Session`, `AudioEn
 | `install.rs` | provisioning with no window: the plan, its progress and its cancel, as events |
 | `library.rs` | the local index: a folder walked into tagged rows, rescanned by mtime; `cover_for` picks the now-playing picture (embedded art, else thumbnail) |
 | `frontier.rs` | the render frontier: audio that exists, published one second at a time |
+| `start.rs` | when a streaming playback may start: the 2 s prebuffer rule and the 30 s budget, shared by the `egui` window and the app shell |
 | `render_status.rs` | what the background render is doing, in a form the window reads |
 | `live.rs` | bounded-memory playback: a feed in, the A/B mix out |
 | `sink.rs` | the sink's feed: one capture device into the live rings, rate-corrected |
@@ -551,8 +552,10 @@ Rendering is on the UI thread at 60 Hz; nothing on the audio thread depends on i
 
 ## When playback starts
 
-The window starts when the generated band exists for the first note, not when the file
-opens. `should_start` in `ui.rs` is the whole rule:
+Playback starts when the generated band exists for the first note, not when the file
+opens. `should_start` in `start.rs` is the whole rule, and both front ends call it: the
+`egui` window from its frame loop, the app shell from `App::maybe_start` on the state
+timer (ADR-026; before it the shell started the stream the moment it opened):
 
 | state | start? |
 |---|---|
@@ -578,7 +581,7 @@ lock, so the panel and the `--smoke` report both name the accelerator.
 poll during a render answered "not loaded" about a worker mid-window, and the window put
 "Loading the model… 24 s" on the A/B button for the rest of a track that was already
 playing (ADR-017). Liveness is now an `AtomicBool` set where the child starts and stops and
-read without the lock. `model_is_loading` in `ui.rs` also clears it once the render has
+read without the lock. `model_is_loading` in `start.rs` also clears it once the render has
 stopped, so a failed load cannot hold playback forever waiting for weights that never come.
 
 The switch and the status are separate. `draw_toggle` shows only which side is playing

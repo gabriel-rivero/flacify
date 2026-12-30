@@ -16,7 +16,7 @@ static ALLOCATOR: alloc_counter::Counting = alloc_counter::Counting;
 pub use flacify::{
     ab, batch, browsers, cache, decode, device, flac, frontier, limit, live, loudness, player,
     playlist, process, render, render_status, segments, session, setup, sink, source, spectrum,
-    splice, wav, waveform, youtube,
+    splice, start, wav, waveform, youtube,
 };
 
 mod cli;

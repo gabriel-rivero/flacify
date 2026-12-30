@@ -39,10 +39,6 @@ pub struct Controls {
     has_wet_side: bool,
     /// The live counters, when the source is a live stream.
     stats: Option<Arc<live::Stats>>,
-    /// Set while the app wants the switch to happen on its own, once.
-    pub auto_promote: AtomicBool,
-    /// True after that promotion has happened, so toggling back sticks.
-    pub promoted: AtomicBool,
     /// Frames a segment-backed play asked for and could not fill, i.e. the audible cost
     /// of a segment miss. The live path counts its own starvation in [`live::Stats`].
     underrun_frames: AtomicU64,
@@ -75,13 +71,13 @@ impl Controls {
         self.underrun_frames
             .fetch_add(frames as u64, Ordering::Relaxed);
     }
-    /// Keep the A/B switch on the original until the user asks for it.
+    /// Keep the A/B switch on the original until someone asks for the generated side.
     ///
-    /// A blind test needs the enhanced side not to appear on its own, and `promote_if_ready`
-    /// reads this flag on the audio thread, so it is set before playback starts.
+    /// The generated band is the default (ADR-026), and a blind test owns the switch
+    /// (D8): `flacify ab` calls this once, before the first fill.
     #[allow(dead_code)] // `flacify ab` calls it before the first fill (U3).
-    pub fn hold_promotion(&self) {
-        self.auto_promote.store(false, Ordering::Relaxed);
+    pub fn hold_original(&self) {
+        self.use_enhanced.store(false, Ordering::Relaxed);
     }
     /// The output gain, 0.0 to 2.0. Read once per fill.
     pub fn gain(&self) -> f32 {
@@ -236,8 +232,6 @@ impl Mixer {
             frames,
             has_wet_side: has_enhanced,
             stats: None,
-            auto_promote: AtomicBool::new(false),
-            promoted: AtomicBool::new(has_enhanced),
             underrun_frames: AtomicU64::new(0),
             at_end: AtomicBool::new(false),
             gain: AtomicU32::new(gain_bits(1.0)),
@@ -256,8 +250,8 @@ impl Mixer {
 
     /// Play a track whose generated side is still being rendered.
     ///
-    /// The original plays immediately; `frontier` grows behind it. Promotion happens
-    /// once, automatically, when the frontier is comfortably ahead of the playhead.
+    /// The generated side is the default from the first frame (ADR-020, ADR-026); the
+    /// caller waits for the prebuffer (`crate::start`) before starting playback.
     pub fn progressive(
         original: Vec<f32>,
         frontier: Arc<Frontier>,
@@ -271,12 +265,10 @@ impl Mixer {
         let controls = Arc::new(Controls {
             position: Arc::new(AtomicUsize::new(0)),
             playing: AtomicBool::new(false),
-            use_enhanced: AtomicBool::new(false),
+            use_enhanced: AtomicBool::new(true),
             frames,
             has_wet_side: true,
             stats: None,
-            auto_promote: AtomicBool::new(true),
-            promoted: AtomicBool::new(false),
             underrun_frames: AtomicU64::new(0),
             at_end: AtomicBool::new(false),
             gain: AtomicU32::new(gain_bits(1.0)),
@@ -304,8 +296,6 @@ impl Mixer {
             frames: reader.frames(),
             has_wet_side: has_enhanced,
             stats: None,
-            auto_promote: AtomicBool::new(false),
-            promoted: AtomicBool::new(has_enhanced),
             underrun_frames: AtomicU64::new(0),
             at_end: AtomicBool::new(false),
             gain: AtomicU32::new(gain_bits(1.0)),
@@ -333,8 +323,6 @@ impl Mixer {
             frames: 0,
             has_wet_side: true,
             stats: Some(source.stats()),
-            auto_promote: AtomicBool::new(false),
-            promoted: AtomicBool::new(false),
             underrun_frames: AtomicU64::new(0),
             at_end: AtomicBool::new(false),
             gain: AtomicU32::new(gain_bits(1.0)),
@@ -381,22 +369,6 @@ impl Mixer {
         }
     }
 
-    /// One automatic switch, then never again: after it, the toggle is the user's.
-    fn promote_if_ready(&mut self) {
-        if !self.controls.auto_promote.load(Ordering::Relaxed)
-            || self.controls.promoted.load(Ordering::Relaxed)
-        {
-            return;
-        }
-        let position = self.controls.position.load(Ordering::Relaxed);
-        // Enhanced as soon as the renderer is level with the playhead: the generated band
-        // is the product, and a margin only plays the original for the first seconds.
-        if self.ready_frames() > position {
-            self.controls.use_enhanced.store(true, Ordering::Relaxed);
-            self.controls.promoted.store(true, Ordering::Relaxed);
-        }
-    }
-
     /// Fill an interleaved buffer. Returns how many frames carried audio; the rest of
     /// the buffer is silence, which is what a stopped or finished track should be.
     pub fn fill(&mut self, out: &mut [f32]) -> usize {
@@ -407,7 +379,6 @@ impl Mixer {
             return 0;
         }
         self.publish_wet_coverage(frames);
-        self.promote_if_ready();
         // One read for the whole fill: a slider moving mid-buffer would step the level.
         let gain = self.controls.gain();
 
@@ -932,8 +903,6 @@ mod tests {
         let (mut mixer, controls) =
             Mixer::progressive(vec![0.0f32; frames * 2], Arc::clone(&frontier), 2, 48_000);
         controls.set_playing(true);
-        controls.use_enhanced.store(true, Ordering::Relaxed);
-        controls.promoted.store(true, Ordering::Relaxed);
 
         let mut out = vec![0.0f32; CHUNK_FRAMES * 2];
         mixer.fill(&mut out);
@@ -959,10 +928,9 @@ mod tests {
         let enhanced = vec![0.2f32; frames * 2];
         let (mut mixer, controls) = Mixer::new(original, Some(enhanced), 2, 48_000);
         controls.set_playing(true);
-        controls.hold_promotion();
 
-        // A track with a generated side starts on it (ADR-020), so unity reads the
-        // generated sample.
+        // A track with a generated side starts on it (ADR-020, ADR-026), so unity reads
+        // the generated sample.
         let mut at_unity = vec![0.0f32; 960];
         mixer.fill(&mut at_unity);
         assert!(
@@ -1017,7 +985,11 @@ mod tests {
     }
 
     #[test]
-    fn given_a_frontier_ahead_of_the_playhead_when_played_then_it_promotes_once_and_stays_put() {
+    fn given_a_progressive_track_when_played_then_the_generated_side_is_the_default_and_the_toggle_sticks(
+    ) {
+        // The report behind ADR-026: the switch read "Original" on every fresh render and
+        // only turned on after the frontier caught up, so the start of a track was the
+        // original and then it switched under the listener.
         let frames = 8 * CHUNK_FRAMES;
         let frontier = Frontier::new(frames);
         for index in 0..4 {
@@ -1025,19 +997,22 @@ mod tests {
         }
         let (mut mixer, controls) =
             Mixer::progressive(vec![0.0f32; frames * 2], Arc::clone(&frontier), 2, 48_000);
+        assert!(
+            controls.is_enhanced(),
+            "the generated band is the default before a single frame plays"
+        );
         controls.set_playing(true);
 
         let mut out = vec![0.0f32; 9_600];
         mixer.fill(&mut out);
-        assert!(controls.is_enhanced(), "four seconds ready should promote");
-        assert!(controls.promoted.load(Ordering::Relaxed));
+        assert!(controls.is_enhanced());
 
-        // The user turns it off; the automatic promotion must not fight them.
+        // The user turns it off; nothing on the audio thread turns it back on.
         controls.toggle();
         assert!(!controls.is_enhanced());
         let mut again = vec![0.0f32; 9_600];
         mixer.fill(&mut again);
-        assert!(!controls.is_enhanced(), "promotion must happen only once");
+        assert!(!controls.is_enhanced(), "the toggle is the user's");
     }
 
     #[test]
@@ -1046,7 +1021,6 @@ mod tests {
         // is for hearing the original, not for opting in to the product.
         let frames = 8 * CHUNK_FRAMES;
         let frontier = Frontier::new(frames);
-        // A quarter of a second, well under the two-second margin this replaces.
         frontier.publish(0, vec![0.5f32; 12_000 * 2]);
         let (mut mixer, controls) =
             Mixer::progressive(vec![0.0f32; frames * 2], Arc::clone(&frontier), 2, 48_000);
@@ -1061,7 +1035,7 @@ mod tests {
     }
 
     #[test]
-    fn given_a_held_promotion_when_the_frontier_is_ahead_then_the_switch_stays_off() {
+    fn given_a_held_original_when_the_frontier_is_ahead_then_the_switch_stays_off() {
         let frames = 8 * CHUNK_FRAMES;
         let frontier = Frontier::new(frames);
         for index in 0..4 {
@@ -1070,15 +1044,14 @@ mod tests {
         let (mut mixer, controls) =
             Mixer::progressive(vec![0.0f32; frames * 2], Arc::clone(&frontier), 2, 48_000);
         controls.set_playing(true);
-        controls.hold_promotion();
+        controls.hold_original();
 
         let mut out = vec![0.0f32; 9_600];
         mixer.fill(&mut out);
         assert!(
             !controls.is_enhanced(),
-            "a blind run must not promote on its own"
+            "a blind run owns the switch; the generated side must not appear on its own"
         );
-        assert!(!controls.promoted.load(Ordering::Relaxed));
     }
 
     #[test]
@@ -1099,8 +1072,6 @@ mod tests {
         let (mut mixer, controls) =
             Mixer::progressive(vec![0.0f32; frames * 2], Arc::clone(&frontier), 2, 48_000);
         controls.set_playing(true);
-        controls.use_enhanced.store(true, Ordering::Relaxed);
-        controls.promoted.store(true, Ordering::Relaxed);
         controls.seek_frames(10_000);
 
         let mut out = vec![0.0f32; 2_048];

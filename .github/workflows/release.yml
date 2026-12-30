@@ -10,7 +10,7 @@ on:
       version:
         description: Version to build (must equal the workspace version in Cargo.toml)
         required: true
-        default: "1.5.2"
+        default: "1.5.3"
 
 permissions:
   contents: write
@@ -257,27 +257,24 @@ jobs:
           # looks like success.
           fail_on_unmatched_files: true
           body: |
-            flacify ${{ needs.version.outputs.value }}: the same player on a current dependency tree.
+            flacify ${{ needs.version.outputs.value }}: the first note is the generated band, and playback waits for it.
 
-            **No behaviour change, and no new surface: this is the 2026-12-29 refresh of everything
-            the app is built on.** The decoder moves to `symphonia` 0.6 (`probe` hands back the
-            reader, decoders are `AudioDecoder`, the copy to planar f32 is the shipped
-            `copy_to_vecs_planar`); the CLI window to `eframe` 0.38 (`App::ui` over a `Ui`);
-            `cpal` 0.18 (`StreamConfig` is `Copy`), `lofty` 0.26 (`Accessor::date` replaces
-            `Accessor::year`), `base64` 0.23, and `tauri` 2.13 with the dialog plugin 2.9. The
-            gapless path is unchanged: symphonia's decoders still apply each packet's trim
-            themselves. The webview moves to svelte 5.63, vite 8, plugin-svelte 7 and
-            typescript 6; `src/env.d.ts` carries the `*.svelte` and `vite/client` types that
-            svelte 5.60+ and TypeScript 6 stopped supplying, instead of a content-mapper
-            dependency (ADR-025).
+            **Two fixes to what 1.5.2 broke in the streaming path.** The generated band is the
+            default again (ADR-026): a fresh render used to start with the A/B switch reading
+            "Original" and flip itself on seconds later. The progressive mixer now starts on
+            the generated side, and the auto-promotion machinery is gone, so pressing the
+            switch is the only thing that turns the original on.
 
-            **Advisories:** the bump drops `quick-xml` (both DoS advisories) and
-            `proc-macro-error` from the tree. `paste` now arrives through `lofty`, and the
-            `deny.toml` ignore list was rewritten against the IDs that actually fire
-            (`ttf-parser`, `zvariant`, `zbus_names`, `zvariant_derive` — all unmaintained Linux
-            glue, none on an audio path), with `unmaintained = "all"` so dependency crates are
-            reported rather than a cargo-deny default deciding. Every platform build, the test
-            suite, the docs check and cargo-deny are green on this tag.
+            **Playback no longer starts the instant the stream opens.** The app shell started
+            playing as soon as a track was installed, before the renderer had produced
+            anything; only the `egui` window waited. Both front ends now call the same rule
+            (`flacify::start::should_start`): playback begins once the renderer holds two
+            seconds of generated audio ahead of the playhead, a cold model load is waited out
+            however long it takes, and the 30 s budget still lets a loaded-but-slow renderer
+            start on the original. Pressing play ends the wait.
+
+            No dependency changes since 1.5.2. `flacify play --smoke` no longer prints a
+            promotion time; the switch line says which side is playing.
 
             - **macOS:** `flacify_${{ needs.version.outputs.value }}_aarch64.dmg`. Ad-hoc signed, not
               notarised: run `xattr -dr com.apple.quarantine /Applications/flacify.app`

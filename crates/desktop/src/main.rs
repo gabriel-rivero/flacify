@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use flacify::config::Config;
@@ -55,6 +55,9 @@ struct App {
     /// once when it is installed. The shape does not change while a track plays, and
     /// rescanning the whole track five times a second held the lock and blocked the window.
     waveform: (Vec<f32>, usize),
+    /// When a streaming playback opened, while it is still waiting for the generated band
+    /// to cover the prebuffer. `None` once playback may start (or has started).
+    waiting_since: Option<Instant>,
 }
 
 impl App {
@@ -77,6 +80,7 @@ impl App {
             install: None,
             autoplay: std::env::var_os("FLACIFY_AUTOPLAY").map(PathBuf::from),
             waveform: (Vec::new(), 1),
+            waiting_since: None,
         })
     }
 }
@@ -198,10 +202,19 @@ impl App {
     ///
     /// The open itself happens off this lock (see [`App::spawn_open`]): it decodes, hashes
     /// and may render, and the window's state timer shares this mutex.
+    ///
+    /// A streaming playback does not start here: [`App::maybe_start`] lets it go once the
+    /// generated side covers the prebuffer, the same rule the `egui` window uses
+    /// (`flacify::start`). Everything else (a cache hit, a full-band file) starts at once.
     fn install(&mut self, playback: Playback, path: &Path) {
         self.auto_advanced = false;
         playback.engine.controls.set_gain(self.gain);
-        playback.engine.controls.set_playing(true);
+        if playback.frontier.is_some() {
+            self.waiting_since = Some(Instant::now());
+        } else {
+            self.waiting_since = None;
+            playback.engine.controls.set_playing(true);
+        }
         // The waveform's shape is fixed for this playback, so scan it once here instead of
         // on every poll: on a long track that scan is the whole track, and the poll runs
         // while the transport and the state timer want the same lock.
@@ -221,6 +234,53 @@ impl App {
         self.loading = None;
         self.config.last_track = Some(path.to_path_buf());
         let _ = self.config.save(&self.paths);
+    }
+
+    /// Start the streaming playback once the generated band covers the prebuffer.
+    ///
+    /// The rule is [`flacify::start::should_start`], the one the `egui` window follows: the
+    /// first note is the generated one, a cold model load is waited out however long it
+    /// takes, and only a loaded renderer that is genuinely behind gets the 30 s budget.
+    /// Called from the state timer, so a window that only polls still starts.
+    fn maybe_start(&mut self) {
+        let Some(since) = self.waiting_since else {
+            return;
+        };
+        let Some(playback) = &self.playback else {
+            self.waiting_since = None;
+            return;
+        };
+        let controls = &playback.engine.controls;
+        // Someone pressed play, or the track ended: no wait pending any more.
+        if controls.is_playing() {
+            self.waiting_since = None;
+            return;
+        }
+        let has_frontier = playback.frontier.is_some();
+        let ready = playback
+            .frontier
+            .as_ref()
+            .map_or(usize::MAX, |frontier| frontier.ready_frames());
+        let render_stopped = playback
+            .status
+            .as_ref()
+            .is_some_and(|status| status.is_done());
+        let model_loading = flacify::start::model_is_loading(
+            has_frontier,
+            self.session.worker().is_loaded(),
+            render_stopped,
+        );
+        let prebuffer = flacify::start::prebuffer_frames(playback.engine.device_rate);
+        if flacify::start::should_start(
+            ready,
+            prebuffer,
+            has_frontier,
+            model_loading,
+            since.elapsed().as_secs_f64(),
+        ) {
+            controls.set_playing(true);
+            self.waiting_since = None;
+        }
     }
 
     /// Open and take on a file, waiting here. For callers with nothing else to do: the
@@ -248,6 +308,7 @@ impl App {
         if let Some(mut previous) = self.playback.take() {
             previous.cancel();
         }
+        self.waiting_since = None;
         // A second click abandons the first open rather than racing it: the worker checks
         // this between the decode and the device, which is where the time goes.
         if let Some(previous) = self.opening.take() {
@@ -623,17 +684,20 @@ async fn open_url(app: State<'_, Shared>, url: String, radio: bool) -> Result<()
 
 #[tauri::command]
 fn play(app: State<Shared>) -> Result<(), String> {
-    let app = app
+    let mut app = app
         .lock()
         .map_err(|_| "the app lock is poisoned".to_string())?;
+    // Pressing play is the listener's ask: the prebuffer wait ends here.
+    app.waiting_since = None;
     with_controls(&app, |controls| controls.set_playing(true))
 }
 
 #[tauri::command]
 fn pause(app: State<Shared>) -> Result<(), String> {
-    let app = app
+    let mut app = app
         .lock()
         .map_err(|_| "the app lock is poisoned".to_string())?;
+    app.waiting_since = None;
     with_controls(&app, |controls| controls.set_playing(false))
 }
 
@@ -1154,9 +1218,10 @@ fn sniff_image(bytes: &[u8]) -> &'static str {
 
 #[tauri::command]
 fn state(app: State<Shared>) -> Result<PlayerState, String> {
-    let app = app
+    let mut app = app
         .lock()
         .map_err(|_| "the app lock is poisoned".to_string())?;
+    app.maybe_start();
     Ok(app.state())
 }
 
@@ -1262,8 +1327,9 @@ fn main() {
         println!("t+{:.2}s opened", started.elapsed().as_secs_f64());
         app.install(playback, Path::new(&file));
         let mut first = None;
-        for _ in 0..60 {
+        for _ in 0..600 {
             std::thread::sleep(Duration::from_millis(100));
+            app.maybe_start();
             let state = app.state();
             if first.is_none() && state.position_secs > 0.0 {
                 first = Some(state.position_secs);
@@ -1457,7 +1523,8 @@ fn main() {
             let shared = shared.clone();
             std::thread::spawn(move || loop {
                 std::thread::sleep(Duration::from_millis(100));
-                if let Ok(app) = shared.lock() {
+                if let Ok(mut app) = shared.lock() {
+                    app.maybe_start();
                     let _ = handle.emit("state", app.state());
                 }
             });

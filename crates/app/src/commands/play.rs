@@ -1,7 +1,6 @@
 //! `flacify play`: the window, and the headless smoke run beside it.
 
 use std::path::Path;
-use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
@@ -12,7 +11,8 @@ use crate::live;
 use crate::playlist;
 use crate::session::{needs_setup, Playback, Session};
 use crate::setup;
-use crate::ui::{self, START_BUDGET_SECS};
+use crate::start::START_BUDGET_SECS;
+use crate::ui;
 use crate::youtube;
 
 /// What `play` was asked for, one field per flag group.
@@ -289,7 +289,7 @@ fn secs(frames: usize) -> String {
 /// Playback starts once the frontier is two seconds ahead, so the first note is already
 /// the generated signal and the frontier stays ahead from there (it runs at about 1.28x
 /// realtime once the model is loaded). A patience budget catches the slow machine that
-/// never gets there: it starts on the original and the automatic promotion does the rest.
+/// never gets there: it starts on the original until the frontier catches up.
 /// What a `--seek` cost, in the terms the acceptance run records.
 struct SeekOutcome {
     target_secs: f64,
@@ -358,7 +358,7 @@ fn report(
     let info = &playback.info;
     let rate = engine.device_rate as usize;
 
-    let prebuffer = 2 * rate;
+    let prebuffer = crate::start::prebuffer_frames(engine.device_rate);
     // The window itself waits out a model load (`PlayerApp::maybe_start`); this is the
     // measurement, so it reports the deadline rather than pretending the frontier arrived.
     let patience = START_BUDGET_SECS;
@@ -381,10 +381,9 @@ fn report(
     // first fill only moves a counter and measures nothing.
     let seek = seek_secs.map(|seconds| seek_to(playback, seconds, engine.device_rate));
 
-    // Then watch for a few seconds: the toggle should become live, and promotion should
-    // fire on its own.
+    // Then watch for a few seconds: the toggle should become live and the generated band
+    // should be the side playing.
     let mut live: Option<f64> = None;
-    let mut promoted: Option<f64> = None;
     let mut peak_ready = 0usize;
     let watch = watch_secs;
     let until = started.elapsed().as_secs_f64() + watch;
@@ -398,9 +397,6 @@ fn report(
         let position = engine.controls.position_frames();
         if live.is_none() && ready > position + rate {
             live = Some(started.elapsed().as_secs_f64());
-        }
-        if promoted.is_none() && engine.controls.promoted.load(Ordering::Relaxed) {
-            promoted = Some(started.elapsed().as_secs_f64());
         }
     }
 
@@ -449,10 +445,6 @@ fn report(
     match live {
         Some(at) => println!("live      toggle offered at {at:.1} s"),
         None => println!("live      frontier never got a second ahead"),
-    }
-    match promoted {
-        Some(at) => println!("promoted  automatically at {at:.1} s"),
-        None => println!("promoted  not yet"),
     }
     println!(
         "switch    {}",

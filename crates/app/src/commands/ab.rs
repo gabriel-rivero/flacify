@@ -59,10 +59,9 @@ pub(crate) fn run(file: &Path, trials: u32, seed: u64, export: Option<&Path>) ->
 
     let (original, generated) = sides.interleaved();
     let engine = device::AudioEngine::start(&original, Some(&generated))?;
-    // The blind test owns the switch (D8): the enhanced side never appears on its own, and
-    // every switch from here is the trial's.
-    engine.controls.hold_promotion();
-    engine.controls.use_enhanced.store(false, Ordering::Relaxed);
+    // The blind test owns the switch (D8): the generated side is the default everywhere
+    // else, so this is what keeps it off until a trial asks for it.
+    engine.controls.hold_original();
     let device_name = engine.device_name.clone();
     let meta = ReportMeta {
         device: &device_name,

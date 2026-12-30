@@ -31,6 +31,7 @@ pub mod sink;
 pub mod source;
 pub mod spectrum;
 pub mod splice;
+pub mod start;
 pub mod wav;
 pub mod waveform;
 pub mod youtube;
